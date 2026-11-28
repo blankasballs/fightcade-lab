@@ -925,24 +925,25 @@ class LiveMatchWatcher:
             for pid in ended_pids:
                 rec = self._active_matches.pop(pid)
                 dur = now - rec["first_seen"]
-                if dur >= self.min_match_seconds and rec["quark_id"] not in self._scanned_qids:
+                if not self._paused and dur >= self.min_match_seconds and rec["quark_id"] not in self._scanned_qids:
                     finished.append(rec)
 
-            if self._active_matches:
-                first = next(iter(self._active_matches.values()))
-                if self._state["phase"] != "scanning":
-                    self._state["phase"] = "in_match"
-                    self._state["active_quark_id"] = first["quark_id"]
-                    self._state["active_player"] = first["player"]
-                    self._state["message"] = (
-                        f"In live match {first['quark_id']} (P{first['player']}) — "
-                        "tap Select (Coin) in-game to mark takeover sequences!"
-                    )
-            elif not finished and self._state["phase"] == "in_match":
-                self._state["phase"] = "idle"
-                self._state["active_quark_id"] = None
-                self._state["active_player"] = None
-                self._state["message"] = "Watching for live Fightcade matches (tap Select/Coin in-game to mark sequences)"
+            if not self._paused:
+                if self._active_matches:
+                    first = next(iter(self._active_matches.values()))
+                    if self._state["phase"] != "scanning":
+                        self._state["phase"] = "in_match"
+                        self._state["active_quark_id"] = first["quark_id"]
+                        self._state["active_player"] = first["player"]
+                        self._state["message"] = (
+                            f"In live match {first['quark_id']} (P{first['player']}) — "
+                            "tap Select (Coin) in-game to mark takeover sequences!"
+                        )
+                elif not finished and self._state["phase"] == "in_match":
+                    self._state["phase"] = "idle"
+                    self._state["active_quark_id"] = None
+                    self._state["active_player"] = None
+                    self._state["message"] = "Watching for live Fightcade matches (tap Select/Coin in-game to mark sequences)"
 
         return finished
 
@@ -1000,8 +1001,10 @@ class LiveMatchWatcher:
     def _loop(self) -> None:
         while not self._stop_evt.is_set():
             try:
+                # Always poll live Fightcade netplay processes even when auto-capture is paused
+                # so manual renders from the browser still yield cleanly during active matches.
+                finished = self._poll_once()
                 if not self.is_paused():
-                    finished = self._poll_once()
                     for rec in finished:
                         if self._stop_evt.is_set() or self.is_paused():
                             break

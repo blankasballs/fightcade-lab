@@ -9,7 +9,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import time
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -19,9 +21,8 @@ from fightcade_analysis.companion_bridge import (
     get_cloud_base_url,
     get_pairing_state,
     is_allowed_companion_origin,
-    issue_pairing_code,
 )
-from fightcade_analysis.env_config import DEFAULT_DATA_DIR
+from fightcade_analysis.env_config import DEFAULT_DATA_DIR, is_frozen_runtime
 from fightcade_analysis.takeover import TakeoverManager, sanitize_note, validate_takeover_payload
 
 URI_SCHEME = "fightcadelab"
@@ -42,6 +43,7 @@ def build_takeover_uri(
     game_id: str = "sfiii3nr1",
     label: str = "",
     note: str = "",
+    parent_moment_id: str = "",
 ) -> str:
     """Build a canonical `fightcadelab://takeover?...` deep link."""
     params: dict[str, Any] = {
@@ -61,6 +63,9 @@ def build_takeover_uri(
         params["speed"] = f"{float(speed):.2f}"
     if label:
         params["label"] = " ".join(str(label).split())[:100]
+    clean_parent = str(parent_moment_id or "").strip()
+    if clean_parent:
+        params["parent_moment_id"] = clean_parent
     clean_note = sanitize_note(note)
     if clean_note:
         params["note"] = clean_note
@@ -109,6 +114,8 @@ def parse_companion_uri(raw_uri: str) -> dict[str, Any]:
         }
         if "note" in qs:
             raw_payload["note"] = _first("note")
+        if "parent_moment_id" in qs:
+            raw_payload["parent_moment_id"] = _first("parent_moment_id")
         validated = validate_takeover_payload(raw_payload)
         round_raw = _first("round_id") or _first("r")
         if round_raw:
@@ -197,6 +204,49 @@ def unregister_uri_scheme() -> dict[str, Any]:
     return {"ok": True, "scheme": URI_SCHEME}
 
 
+def _spawn_companion_tray(
+    *,
+    companion_base: str = "http://127.0.0.1:8765",
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> list[str]:
+    """Launch the background Fightcade Lab Companion tray process detached from the URI handler."""
+    parsed = urlsplit(companion_base)
+    port = int(parsed.port or 8765)
+    if is_frozen_runtime():
+        cmd = [
+            str(Path(sys.executable).resolve()),
+            "--port",
+            str(port),
+            "--data-dir",
+            str(data_dir.resolve()),
+        ]
+    else:
+        py_exe = Path(sys.executable).resolve()
+        pyw = py_exe.with_name("pythonw.exe")
+        runner = str(pyw if pyw.is_file() else py_exe)
+        cmd = [
+            runner,
+            "-m",
+            "fightcade_analysis.tray_app",
+            "--port",
+            str(port),
+            "--data-dir",
+            str(data_dir.resolve()),
+        ]
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        close_fds=True,
+        creationflags=creationflags,
+    )
+    return cmd
+
+
 def dispatch_companion_uri(
     raw_uri: str,
     *,
@@ -205,6 +255,9 @@ def dispatch_companion_uri(
     post_fn: Callable[..., Any] | None = None,
     takeover_manager: TakeoverManager | None = None,
     open_browser_fn: Callable[[str], Any] | None = None,
+    spawn_companion_fn: Callable[..., Any] | None = None,
+    spawn_wait_seconds: float = 4.5,
+    spawn_poll_interval: float = 0.25,
 ) -> dict[str, Any]:
     """Parse and execute a `fightcadelab://` URI via the running Companion or direct fallback."""
     parsed = parse_companion_uri(raw_uri)
@@ -253,26 +306,42 @@ def dispatch_companion_uri(
         if not parsed.get("code"):
             # Local-initiated pairing (`fightcadelab://pair`): ask running Companion to mint a fresh
             # single-use 5-min code and open https://fightcadelab.com/pair?code=<code> in browser.
-            pair_url = ""
-            dispatched_via = "running_companion"
-            try:
-                resp = do_post(
-                    f"{companion_base.rstrip('/')}/api/companion/pair-start",
-                    json={},
-                    headers={"Content-Type": "application/json"},
-                    timeout=4.0,
-                )
-                if getattr(resp, "status_code", 0) == 200 and hasattr(resp, "json"):
-                    data = resp.json()
-                    pair_url = str(data.get("pair_url") or "").strip()
-            except Exception:  # noqa: BLE001
-                pair_url = ""
-            if not pair_url:
-                issued = issue_pairing_code(data_dir)
-                pair_url = str(issued.get("pair_url") or "")
-                dispatched_via = "local_fallback"
-            _open_url(pair_url)
-            return {"ok": True, "dispatched_via": dispatched_via, "url": pair_url}
+            pair_endpoint = f"{companion_base.rstrip('/')}/api/companion/pair-start"
+
+            def _request_pair_url(timeout_s: float = 2.0) -> str:
+                try:
+                    resp = do_post(
+                        pair_endpoint,
+                        json={},
+                        headers={"Content-Type": "application/json"},
+                        timeout=timeout_s,
+                    )
+                    if getattr(resp, "status_code", 0) == 200 and hasattr(resp, "json"):
+                        data = resp.json()
+                        return str(data.get("pair_url") or "").strip()
+                except Exception:  # noqa: BLE001
+                    return ""
+                return ""
+
+            pair_url = _request_pair_url(timeout_s=2.0)
+            if pair_url:
+                _open_url(pair_url)
+                return {"ok": True, "dispatched_via": "running_companion", "url": pair_url}
+
+            # Companion is not running yet -> spawn the real background tray process instead of
+            # minting an ephemeral pairing code inside a CLI process that immediately exits.
+            spawner = spawn_companion_fn or _spawn_companion_tray
+            spawner(companion_base=companion_base, data_dir=data_dir)
+            deadline = time.monotonic() + max(0.0, float(spawn_wait_seconds))
+            while True:
+                pair_url = _request_pair_url(timeout_s=1.0)
+                if pair_url:
+                    _open_url(pair_url)
+                    return {"ok": True, "dispatched_via": "spawned_companion", "url": pair_url}
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(max(0.01, float(spawn_poll_interval)))
+            raise RuntimeError("Started Fightcade Lab Companion, but it did not become ready in time. Click Pair Browser from the tray icon.")
 
         resp = do_post(
             f"{companion_base.rstrip('/')}/api/companion/pair",

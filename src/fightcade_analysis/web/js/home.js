@@ -106,6 +106,9 @@ function renderHomeWorkbench() {
       if (mismatch) {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+      } else if (state.companionTokenStale) {
+        companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion</a>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Reconnect needed: your Companion pairing expired or was rotated. Click Reconnect Companion to pair again.</div>`;
       } else if (reachable) {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
@@ -473,18 +476,6 @@ async function registerCompanionUriFromUi() {
   }
 }
 
-async function pairLocalCompanionWithBrowser() {
-  try {
-    const res = await api("/api/companion/pair-code", { method: "POST", body: JSON.stringify({}) });
-    if (res.pair_url) {
-      window.open(res.pair_url, "_blank", "noopener");
-      toast("Opened Fightcade Lab browser pairing link!");
-    }
-  } catch (err) {
-    toast("Could not start pairing: " + err.message);
-  }
-}
-
 function openMatchFromHome(qid) {
   state.returnView = "home";
   openMatch(qid);
@@ -591,10 +582,16 @@ async function openGraduatedModal() {
     }).join("");
   }
   document.getElementById("graduatedModal").classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("graduated");
 }
 
-function closeGraduatedModal() {
-  document.getElementById("graduatedModal").classList.add("hidden");
+function closeGraduatedModal({ fromPopstate = false, consumeSentinel = false } = {}) {
+  const modal = document.getElementById("graduatedModal");
+  const wasOpen = Boolean(modal && !modal.classList.contains("hidden"));
+  if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("graduated");
+  }
 }
 
 async function reactivateFocusGoal(goalId, reopenModal = false) {

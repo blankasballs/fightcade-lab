@@ -287,17 +287,22 @@ function openPlaylistModal(plId = null, onCreated = null, opts = null) {
   syncPlaylistModalFocusUi();
 
   if (modalEl) modalEl.classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("playlist");
   if (nameEl) nameEl.focus();
 }
 
-function closePlaylistModal() {
+function closePlaylistModal({ fromPopstate = false, consumeSentinel = false } = {}) {
+  const modalEl = document.getElementById("playlistModal");
+  const wasOpen = Boolean(modalEl && !modalEl.classList.contains("hidden"));
   if (typeof closeAllTagPickers === "function") closeAllTagPickers();
   state.editingPlaylistId = null;
   state.editingGoalId = null;
   state.pendingGoalSeedMoments = null;
   _onPlaylistCreatedCb = null;
-  const modalEl = document.getElementById("playlistModal");
   if (modalEl) modalEl.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("playlist");
+  }
 }
 
 async function savePlaylistModal() {
@@ -474,11 +479,17 @@ function openAddToPlaylistModal(itemPayload) {
     </div>
   `;
   document.getElementById("addToPlModal").classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("add_to_pl");
 }
 
-function closeAddToPlaylistModal() {
+function closeAddToPlaylistModal({ fromPopstate = false, consumeSentinel = false } = {}) {
+  const modal = document.getElementById("addToPlModal");
+  const wasOpen = Boolean(state.addToPlPayload || (modal && !modal.classList.contains("hidden")));
   state.addToPlPayload = null;
-  document.getElementById("addToPlModal").classList.add("hidden");
+  if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("add_to_pl");
+  }
 }
 
 function createPlaylistAndAddCurrent() {
@@ -600,7 +611,12 @@ function closeWatchMode({ fromPopstate = false, consumeSentinel = false } = {}) 
   const modal = document.getElementById("watchModal");
   if (modal) modal.classList.add("hidden");
   if (fromPopstate) {
-    if (state._activeModalHistory === "watch") state._activeModalHistory = null;
+    if (Array.isArray(state._modalStack)) {
+      const idx = state._modalStack.lastIndexOf("watch");
+      if (idx >= 0) state._modalStack.splice(idx, 1);
+    }
+    if (typeof _syncActiveModalHistory === "function") _syncActiveModalHistory();
+    else if (state._activeModalHistory === "watch") state._activeModalHistory = null;
   } else if (wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
     popModalHistory("watch");
   }

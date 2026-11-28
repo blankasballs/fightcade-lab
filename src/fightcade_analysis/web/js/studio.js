@@ -50,6 +50,88 @@ function seekToGf(gf, autoPlay = false) {
 }
 
 let _studioLivePollTimer = null;
+const _HOSTED_MANIFEST_TTL_MS = 12 * 60 * 1000;
+let _studioManifestRefreshPromise = null;
+let _studioPresignedVideoRetries = new Set();
+let _studioPresignedOverlayRetries = new Set();
+
+function _isHostedCloudStudio() {
+  return Boolean(
+    typeof isHostedMode === "function" &&
+    isHostedMode() &&
+    !(typeof isLocalWorkbenchActive === "function" && isLocalWorkbenchActive()) &&
+    state.activeManifest &&
+    state.activeManifest.quark_id
+  );
+}
+
+async function refreshHostedManifestIfNeeded(reason = "ttl") {
+  if (!_isHostedCloudStudio()) return false;
+  if (reason === "ttl") {
+    const ageMs = Date.now() - Number(state.manifestFetchedAt || 0);
+    if (state.manifestFetchedAt && ageMs <= _HOSTED_MANIFEST_TTL_MS) return false;
+  }
+  if (_studioManifestRefreshPromise) return _studioManifestRefreshPromise;
+
+  const qid = state.activeManifest.quark_id;
+  const persp = state.activeManifest.perspective;
+  const curR = curRound();
+  const curRid = curR ? curR.round_id : null;
+
+  _studioManifestRefreshPromise = (async () => {
+    try {
+      const params = new URLSearchParams();
+      if (state.username) params.set("username", state.username);
+      if (persp === 1 || persp === 2) params.set("perspective", String(persp));
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const data = await api(`/api/replays/${encodeURIComponent(qid)}/manifest${qs}`);
+      if (!data || !data.manifest || !state.activeManifest || state.activeManifest.quark_id !== qid) {
+        return false;
+      }
+      state.activeManifest = data.manifest;
+      state.manifestFetchedAt = Date.now();
+      if (curRid != null) {
+        const preservedIdx = (data.manifest.rounds || []).findIndex(r => r.round_id === curRid);
+        if (preservedIdx >= 0) state.activeRoundIdx = preservedIdx;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _studioManifestRefreshPromise = null;
+    }
+  })();
+  return _studioManifestRefreshPromise;
+}
+
+if (video && typeof video.addEventListener === "function") {
+  video.addEventListener("error", () => {
+    if (state.activeView !== "studio" || !_isHostedCloudStudio()) return;
+    const r = curRound();
+    if (!r || !r.video_url) return;
+    const retryKey = `${state.activeManifest.quark_id}:${r.round_id}`;
+    if (_studioPresignedVideoRetries.has(retryKey)) return;
+    _studioPresignedVideoRetries.add(retryKey);
+    const prevTime = Number(video.currentTime || 0);
+    const wasPlaying = !video.paused;
+    refreshHostedManifestIfNeeded("media_error").then(refreshed => {
+      if (!refreshed) return;
+      const fresh = curRound();
+      if (!fresh || !fresh.video_url) return;
+      video.src = fresh.video_url;
+      video.load();
+      const restore = () => {
+        if (prevTime > 0) {
+          try { video.currentTime = prevTime; } catch (_) {}
+        }
+        if (wasPlaying) video.play().catch(() => {});
+      };
+      if (video.readyState >= 1) restore();
+      else video.addEventListener("loadedmetadata", restore, { once: true });
+      loadRoundOverlay(fresh);
+    }).catch(() => {});
+  });
+}
 
 function stopStudioLivePoll() {
   if (_studioLivePollTimer) {
@@ -132,6 +214,9 @@ async function openMatch(qid, explicitPersp = null, jumpTarget = null, opts = {}
     const data = await api(`/api/replays/${encodeURIComponent(qid)}/manifest${qs}`);
 
     state.activeManifest = data.manifest;
+    state.manifestFetchedAt = Date.now();
+    _studioPresignedVideoRetries = new Set();
+    _studioPresignedOverlayRetries = new Set();
     state.annotations = data.annotations || [];
     state.selectMarks = data.select_marks || [];
     state.setNoteObj = data.set_note || { note: "", tags: [] };
@@ -266,6 +351,9 @@ async function flipViewerPerspective() {
   try {
     const data = await api(`/api/replays/${encodeURIComponent(state.activeManifest.quark_id)}/manifest?perspective=${nextPersp}`);
     state.activeManifest = data.manifest;
+    state.manifestFetchedAt = Date.now();
+    _studioPresignedVideoRetries = new Set();
+    _studioPresignedOverlayRetries = new Set();
     state.annotations = data.annotations || [];
     state.selectMarks = data.select_marks || [];
     state.activeRoundIdx = Math.min(keepRoundIdx, Math.max(0, state.activeManifest.rounds.length - 1));
@@ -678,6 +766,28 @@ function loadRound(idx, opts = {}) {
       }).catch(err => {
         toast("Failed to load local replay video: " + err.message);
       });
+    } else if (
+      _isHostedCloudStudio() &&
+      state.manifestFetchedAt &&
+      (Date.now() - Number(state.manifestFetchedAt || 0) > _HOSTED_MANIFEST_TTL_MS)
+    ) {
+      const targetRid = r.round_id;
+      const restoreTime = Number((opts && opts.restoreTime) || 0);
+      refreshHostedManifestIfNeeded("ttl").then(refreshed => {
+        const activeR = curRound();
+        if (!activeR || activeR.round_id !== targetRid) return;
+        video.src = activeR.video_url;
+        video.load();
+        if (restoreTime > 0) {
+          const onMeta = () => { try { video.currentTime = restoreTime; } catch (_) {} };
+          if (video.readyState >= 1) onMeta();
+          else video.addEventListener("loadedmetadata", onMeta, { once: true });
+        }
+        if (refreshed) loadRoundOverlay(activeR);
+      }).catch(() => {
+        video.src = r.video_url;
+        video.load();
+      });
     } else {
       video.src = r.video_url;
       video.load();
@@ -725,7 +835,28 @@ async function loadRoundOverlay(r) {
       if (stTxt) stTxt.textContent = "";
       updateHudAndTimeline();
     }
-  } catch (_) {
+  } catch (err) {
+    if (err && err.status === 403 && _isHostedCloudStudio()) {
+      const retryKey = `${state.activeManifest.quark_id}:${r.round_id}`;
+      if (!_studioPresignedOverlayRetries.has(retryKey)) {
+        _studioPresignedOverlayRetries.add(retryKey);
+        const refreshed = await refreshHostedManifestIfNeeded("overlay_403");
+        if (refreshed) {
+          const freshR = curRound();
+          if (freshR && freshR.round_id === r.round_id && freshR.overlay_url) {
+            try {
+              const freshData = await fetchOverlayData(freshR.overlay_url);
+              if (curRound() && curRound().round_id === freshR.round_id) {
+                state.activeOverlay = freshData;
+                if (stTxt) stTxt.textContent = "";
+                updateHudAndTimeline();
+              }
+              return;
+            } catch (_) {}
+          }
+        }
+      }
+    }
     if (stTxt) stTxt.textContent = "Overlay load failed";
   }
 }

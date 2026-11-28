@@ -102,9 +102,11 @@ const state = {
   returnView: "home",
   _historyDepth: 0,
   _routingFromPopstate: false,
-  _activeModalHistory: null, // null | "watch" | "mobile_menu"
+  _modalStack: [], // stack of active modal keys ("watch", "mobile_menu", "share", "byoc", ...)
+  _activeModalHistory: null, // synced mirror of top of _modalStack
   _suppressNextPopstate: false,
   _lastRoutedUrl: "",
+  manifestFetchedAt: 0,
 
   // Home Workbench
   homeData: null,
@@ -315,7 +317,12 @@ function _isCompanionLocalMediaUrl(rawUrl) {
   if (/^https?:\/\//i.test(clean)) {
     return Boolean(COMPANION_BASE && clean.startsWith(COMPANION_BASE + "/"));
   }
-  return clean.startsWith("/replays/") || clean.startsWith("/responses/") || clean.startsWith("/clips/");
+  return (
+    clean.startsWith("/replays/") ||
+    clean.startsWith("/responses/") ||
+    clean.startsWith("/clips/") ||
+    clean.startsWith("/share_exports/")
+  );
 }
 
 function revokeMediaBlob(slotKey) {
@@ -1193,6 +1200,28 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
   });
 }
 
+function _handleCompanionDisconnect() {
+  if (!isHostedMode() || !state.companionConnected) return;
+  state.companionConnected = false;
+  state.companionAccountMismatch = false;
+  state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+  state.capabilities.can_takeover = false;
+  state.capabilities.companion_paired = false;
+  revokeAllMediaBlobs();
+  syncModeAndStatusChrome();
+  toast("Local Companion disconnected. Showing cloud view.");
+  if (state.activeView === "home" && typeof loadHomeWorkbench === "function") {
+    loadHomeWorkbench();
+  } else if (state.activeView === "matches" && typeof loadMatches === "function") {
+    loadMatches();
+  } else if (state.activeView === "notes") {
+    if (typeof loadHubNotes === "function") loadHubNotes(true);
+    if (typeof loadPlaylists === "function") loadPlaylists(state.notesSubView === "playlists");
+  } else if (state.activeView === "studio" && typeof navigateTo === "function") {
+    navigateTo("matches");
+  }
+}
+
 async function api(url, opts = {}) {
   const { cloudOnly = false, ...fetchOpts } = opts || {};
   if (!cloudOnly && isCompanionBound() && _isWorkbenchApiPath(url)) {
@@ -1205,7 +1234,10 @@ async function api(url, opts = {}) {
   });
   const data = await res.json().catch(() => ({ ok: false, error: "Invalid server response" }));
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data.code || "";
+    throw err;
   }
   return data;
 }
@@ -1213,14 +1245,23 @@ async function api(url, opts = {}) {
 async function companionApi(url, opts = {}) {
   const tok = getCompanionToken();
   const extraHeaders = tok ? { "X-Fightcade-Lab-Token": tok } : {};
-  const res = await fetch(companionUrl(url), {
-    headers: { "Content-Type": "application/json", ...extraHeaders, ...(opts.headers || {}) },
-    ...opts,
-  });
+  let res;
+  try {
+    res = await fetch(companionUrl(url), {
+      headers: { "Content-Type": "application/json", ...extraHeaders, ...(opts.headers || {}) },
+      ...opts,
+    });
+  } catch (netErr) {
+    if (isHostedMode() && state.companionConnected && !String(url || "").startsWith("/api/companion/ping")) {
+      _handleCompanionDisconnect();
+    }
+    throw netErr;
+  }
   const data = await res.json().catch(() => ({ ok: false, error: "Invalid Companion response" }));
   if (!res.ok || data.ok === false) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
+    err.code = data.code || "";
     throw err;
   }
   return data;
@@ -1246,8 +1287,13 @@ function buildTakeoverUri(payload) {
   if (payload && payload.end_gf) qs.set("end_gf", String(payload.end_gf));
   if (payload && payload.player) qs.set("player", String(payload.player));
   if (payload && payload.label) qs.set("label", String(payload.label).slice(0, 100));
+  if (payload && payload.parent_moment_id) qs.set("parent_moment_id", String(payload.parent_moment_id));
   if (payload && payload.note) qs.set("note", String(payload.note).slice(0, 600));
   return `fightcadelab://takeover?${qs.toString()}`;
+}
+
+function buildCompanionTakeoverUri(payload) {
+  return buildTakeoverUri(payload);
 }
 
 function syncModeAndStatusChrome() {
@@ -1379,6 +1425,10 @@ async function probeLocalCompanion() {
     if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
     return false;
   } catch (_) {
+    if (wasBound) {
+      _handleCompanionDisconnect();
+      return false;
+    }
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
     state.companionConnected = false;
     state.companionAccountMismatch = false;
@@ -1402,8 +1452,10 @@ async function handleBrowserPairRoute(code) {
     return;
   }
   // Security Precaution 1: strip one-time pairing code from URL immediately before network calls
+  // Preserve { fcApp: true, depth: 0 } so SPA Back-button depth stays intact after pairing.
   if (typeof window !== "undefined" && window.history && typeof window.history.replaceState === "function") {
-    window.history.replaceState(null, "", "/");
+    state._historyDepth = 0;
+    window.history.replaceState({ fcApp: true, depth: 0 }, "", "/");
   }
   try {
     let cloudToken = "";
@@ -1782,8 +1834,32 @@ async function logoutAccount() {
 async function deleteMyAccount() {
   if (!confirm("Permanently delete your account, notes, playlists, and all uploaded clips? This cannot be undone.")) return;
   try {
-    await api("/api/account", { method: "DELETE" });
-    state.auth = { authenticated: false, user: null, quota: null };
+    if (isCompanionBound()) {
+      await companionApi("/api/companion/unpair", { method: "POST", body: JSON.stringify({}) }).catch(() => {});
+    }
+    await api("/api/account", { method: "DELETE", cloudOnly: true });
+    setCompanionToken("");
+    revokeAllMediaBlobs();
+    state.companionConnected = false;
+    state.companionAccountMismatch = false;
+    state.companionTokenStale = false;
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };
+    state.capabilities.can_takeover = false;
+    state.capabilities.companion_paired = false;
+    state.capabilities.has_cloud_token = false;
+    state.capabilities.byoc = { connected: false };
+    state.hostedByocConnected = false;
+    state.homeData = null;
+    state.matches = [];
+    state.counts = {};
+    state.hubNotes = [];
+    state.hubCounts = {};
+    state.hubAvailableChars = { self: [], opp: [] };
+    state.playlists = [];
+    state.focusGoals = [];
+    state.graduatedGoals = [];
+    syncModeAndStatusChrome();
     renderAuthControls();
     toast("Account and all uploaded clips permanently deleted.");
     navigateTo("home");
@@ -1939,11 +2015,16 @@ function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = nu
     }
   }
   modal.classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("companion");
 }
 
-function closeCompanionModal() {
+function closeCompanionModal({ fromPopstate = false, consumeSentinel = false } = {}) {
   const modal = document.getElementById("companionModal");
+  const wasOpen = Boolean(modal && !modal.classList.contains("hidden"));
   if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("companion");
+  }
 }
 
 // ---------- EXPLICIT CLOUDFLARE TURNSTILE LIFECYCLE (SPA-SAFE) ----------
@@ -2031,14 +2112,19 @@ function openReportModal(targetType, targetId) {
   if (rSel) rSel.value = "inappropriate_content";
   if (dInp) dInp.value = "";
   modal.classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("report");
   mountTurnstileWidget("report", "reportTurnstileBox", "report");
 }
 
-function closeReportModal() {
+function closeReportModal({ fromPopstate = false, consumeSentinel = false } = {}) {
+  const modal = document.getElementById("reportModal");
+  const wasOpen = Boolean(modal && !modal.classList.contains("hidden"));
   state.reportTarget = null;
   removeTurnstileWidget("report");
-  const modal = document.getElementById("reportModal");
   if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("report");
+  }
 }
 
 async function submitContentReport() {
@@ -2086,17 +2172,26 @@ function openTermsModal() {
     emailEl.href = `mailto:${DMCA_CONTACT_EMAIL}`;
   }
   modal.classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("terms");
 }
 
-function closeTermsModal() {
+function closeTermsModal({ fromPopstate = false, consumeSentinel = false } = {}) {
   const modal = document.getElementById("termsModal");
+  const wasOpen = Boolean(modal && !modal.classList.contains("hidden"));
   if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("terms");
+  }
 }
 
-function closeShareBundleModal() {
-  state.shareModal = null;
+function closeShareBundleModal({ fromPopstate = false, consumeSentinel = false } = {}) {
   const modal = document.getElementById("shareBundleModal");
+  const wasOpen = Boolean(state.shareModal || (modal && !modal.classList.contains("hidden")));
+  state.shareModal = null;
   if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("share");
+  }
 }
 
 function _formatShareModalSubtitle(it) {
@@ -2169,7 +2264,28 @@ function _propagateCloudShareAcrossState(momentId, patch) {
   if (state.watchPlaylistId && typeof renderWatchSidePanel === "function") renderWatchSidePanel();
 }
 
-function _triggerDirectDownload(url, filename = "clip.mp4") {
+async function _triggerDirectDownload(url, filename = "clip.mp4") {
+  if (isCompanionBound() && _isCompanionLocalMediaUrl(url)) {
+    const tok = getCompanionToken();
+    const headers = tok ? { "X-Fightcade-Lab-Token": tok } : {};
+    const resp = await fetch(companionUrl(url), { headers });
+    if (!resp.ok) {
+      throw new Error(`Local clip download failed (HTTP ${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = filename;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => {
+      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+    }, 1000);
+    return;
+  }
   const safe = safeHref(url);
   if (!safe || safe === "#") return;
   const a = document.createElement("a");
@@ -2323,7 +2439,8 @@ function shareMomentBundle(itemPayload) {
     error: "",
   };
   renderShareModal();
-  if (!isHostedMode()) {
+  if (typeof pushModalHistory === "function") pushModalHistory("share");
+  if (isLocalWorkbenchActive()) {
     loadCapabilities().then(() => {
       if (state.shareModal) renderShareModal();
     }).catch(() => {});
@@ -2380,6 +2497,12 @@ async function installExternalToolFromUi(action, btnEl = null) {
 }
 
 async function pairLocalCompanionWithBrowser() {
+  if (isHostedMode()) {
+    // Local-initiated pairing only: trigger fightcadelab://pair so the Companion mints
+    // a 5-minute single-use code locally (also cleanly switches accounts without a 401 deadlock).
+    window.location.href = "fightcadelab://pair";
+    return { ok: true, launched_uri: "fightcadelab://pair" };
+  }
   try {
     const res = await api("/api/companion/pair-start", { method: "POST", body: JSON.stringify({}) });
     if (res.pair_url) {
@@ -2395,6 +2518,9 @@ async function pairLocalCompanionWithBrowser() {
 
 async function connectCloudAccountFromShareModal() {
   if (!state.shareModal) return;
+  if (isHostedMode()) {
+    return pairLocalCompanionWithBrowser();
+  }
   state.shareModal.busy = true;
   state.shareModal.error = "";
   renderShareModal();
@@ -2426,7 +2552,7 @@ async function refreshShareModalConnectionStatus(silent = false) {
       toast(
         state.capabilities.has_cloud_token
           ? "Account connected! Ready to create share links."
-          : "Not connected yet — finish signing in on the opened browser tab."
+          : "Not connected yet. Finish signing in on the opened browser tab."
       );
     }
   } catch (err) {
@@ -2435,20 +2561,10 @@ async function refreshShareModalConnectionStatus(silent = false) {
 }
 
 async function _postShareJson(path, bodyObj) {
-  const res = await fetch(apiUrl(path), {
-    credentials: "same-origin",
+  return api(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyObj),
   });
-  const data = await res.json().catch(() => ({ ok: false, error: "Invalid server response" }));
-  if (!res.ok || data.ok === false) {
-    const err = new Error(data.error || `HTTP ${res.status}`);
-    err.status = res.status;
-    err.code = data.code || "";
-    throw err;
-  }
-  return data;
 }
 
 async function publishActiveShareMoment(isSettingsSave = false) {
@@ -2608,7 +2724,7 @@ async function revokeActiveShareLink() {
       state.shareModal.busyAction = "";
       renderShareModal();
     }
-    toast("Share link revoked — moment is now private");
+    toast("Share link revoked. Moment is now private");
     return res;
   } catch (err) {
     if (err.status === 401 || err.code === "cloud_not_connected") {
@@ -2632,9 +2748,14 @@ async function downloadShareMomentMp4() {
   const isResp = Boolean(it.is_response_clip || it.source === "takeover_response" || it.response_clip_url);
   const respClipUrl = it.response_clip_url || (isResp ? it.video_url : "") || "";
   if (isResp && respClipUrl) {
-    _triggerDirectDownload(respClipUrl, `${it.id || "response"}_clip.mp4`);
-    toast("Downloading MP4...");
-    return { ok: true, clip_url: respClipUrl };
+    try {
+      await _triggerDirectDownload(respClipUrl, `${it.id || "response"}_clip.mp4`);
+      toast("Downloading MP4...");
+      return { ok: true, clip_url: respClipUrl };
+    } catch (err) {
+      toast("Local MP4 download failed: " + err.message);
+      return null;
+    }
   }
 
   const qid = String(it.quark_id || "").trim();
@@ -2668,8 +2789,8 @@ async function downloadShareMomentMp4() {
     });
     const clipUrl = res && res.artifacts && res.artifacts.clip && res.artifacts.clip.url;
     if (clipUrl) {
-      _triggerDirectDownload(clipUrl, `${qid}_r${roundId}_gf${startGf}.mp4`);
-      toast("MP4 ready — downloading...");
+      await _triggerDirectDownload(clipUrl, `${qid}_r${roundId}_gf${startGf}.mp4`);
+      toast("MP4 ready. Downloading...");
     } else {
       toast("Local MP4 export completed.");
     }
@@ -2690,11 +2811,15 @@ async function prepareLocalShareBundle(payload) {
   return shareMomentBundle(payload);
 }
 
-// ---------- MOBILE REPLAY SYNC (CLOUDFLARE R2 BYOC) MODAL ----------
-function closeByocModal() {
-  state.byocModal = null;
+// ---------- MOBILE REPLAY SYNC MODAL ----------
+function closeByocModal({ fromPopstate = false, consumeSentinel = false } = {}) {
   const modal = document.getElementById("byocModal");
+  const wasOpen = Boolean(state.byocModal || (modal && !modal.classList.contains("hidden")));
+  state.byocModal = null;
   if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("byoc");
+  }
 }
 
 function toggleByocReadTokenDrawer() {
@@ -2727,6 +2852,8 @@ function _syncByocModalInputsToState() {
   if (cap !== null) bm.capGb = cap;
   const autoEl = document.getElementById("byocAutoSync");
   if (autoEl) bm.autoSync = Boolean(autoEl.checked);
+  const delEl = document.getElementById("byocDeleteRemote");
+  if (delEl) bm.deleteRemote = Boolean(delEl.checked);
 }
 
 function renderByocModal() {
@@ -2779,6 +2906,11 @@ function renderByocModal() {
         </div>
 
         ${errHtml}
+
+        <label class="share-check">
+          <input id="byocDeleteRemote" type="checkbox" ${bm.deleteRemote ? "checked" : ""} ${busy ? "disabled" : ""} />
+          <span>Also delete synced replays from my cloud storage</span>
+        </label>
 
         <div class="share-lifecycle-row">
           <button type="button" class="sm danger" onclick="disconnectByocFromModal()" ${busy ? "disabled" : ""}>Disconnect</button>
@@ -2879,10 +3011,12 @@ async function openByocModal() {
     showReadToken: false,
     capGb: String(curByoc.cap_gb ?? 9.0),
     autoSync: curByoc.auto_sync !== false,
+    deleteRemote: false,
     busy: false,
     error: "",
   };
   renderByocModal();
+  if (typeof pushModalHistory === "function") pushModalHistory("byoc");
   if (isLocalWorkbenchActive()) {
     try {
       await loadCapabilities();
@@ -3015,20 +3149,27 @@ async function triggerByocSyncNow(quarkId = null, btnEl = null) {
 }
 
 async function disconnectByocFromModal() {
-  if (!confirm("Disconnect Mobile Replay Sync? Your local PC replays and cloud notes will not be deleted.")) return;
   const bm = state.byocModal;
-  if (bm) { bm.busy = true; bm.error = ""; renderByocModal(); }
+  const delEl = document.getElementById("byocDeleteRemote");
+  const deleteRemote = Boolean((delEl && delEl.checked) || (bm && bm.deleteRemote));
+  const msg = deleteRemote
+    ? "Disconnect Mobile Replay Sync and delete all synced replay files from your cloud storage? Your local PC replays and cloud notes will not be deleted."
+    : "Disconnect Mobile Replay Sync? Your local PC replays and cloud notes will not be deleted.";
+  if (!confirm(msg)) return;
+  if (bm) { bm.deleteRemote = deleteRemote; bm.busy = true; bm.error = ""; renderByocModal(); }
   try {
-    const res = await api("/api/byoc/config", { method: "DELETE" });
+    const path = deleteRemote ? "/api/byoc/config?delete_remote=1" : "/api/byoc/config";
+    const res = await api(path, { method: "DELETE" });
     if (state.capabilities) state.capabilities.byoc = res;
     if (state.byocModal) {
       state.byocModal.status = res;
+      state.byocModal.deleteRemote = false;
       state.byocModal.busy = false;
       renderByocModal();
     }
     if (typeof renderStatusPopover === "function") renderStatusPopover();
     if (state.activeView === "matches" && typeof renderMatchList === "function") renderMatchList();
-    toast("Disconnected cloud storage.");
+    toast(deleteRemote ? "Disconnected cloud storage and removed synced replays." : "Disconnected cloud storage.");
   } catch (err) {
     if (state.byocModal) {
       state.byocModal.busy = false;

@@ -16,6 +16,26 @@ function _normalizeAppUrl(targetUrl) {
   return raw.startsWith("/") ? raw : `/${raw}`;
 }
 
+function _syncActiveModalHistory() {
+  if (!Array.isArray(state._modalStack)) state._modalStack = [];
+  state._activeModalHistory = state._modalStack.length
+    ? state._modalStack[state._modalStack.length - 1]
+    : null;
+}
+
+function closeModalByName(modalKey, opts = {}) {
+  if (modalKey === "watch" && typeof closeWatchMode === "function") return closeWatchMode(opts);
+  if (modalKey === "mobile_menu" && typeof closeMobileNavMenu === "function") return closeMobileNavMenu(opts);
+  if (modalKey === "share" && typeof closeShareBundleModal === "function") return closeShareBundleModal(opts);
+  if (modalKey === "byoc" && typeof closeByocModal === "function") return closeByocModal(opts);
+  if (modalKey === "playlist" && typeof closePlaylistModal === "function") return closePlaylistModal(opts);
+  if (modalKey === "add_to_pl" && typeof closeAddToPlaylistModal === "function") return closeAddToPlaylistModal(opts);
+  if (modalKey === "companion" && typeof closeCompanionModal === "function") return closeCompanionModal(opts);
+  if (modalKey === "report" && typeof closeReportModal === "function") return closeReportModal(opts);
+  if (modalKey === "terms" && typeof closeTermsModal === "function") return closeTermsModal(opts);
+  if (modalKey === "graduated" && typeof closeGraduatedModal === "function") return closeGraduatedModal(opts);
+}
+
 function updateAppHistory(targetUrl, { replace = false } = {}) {
   const norm = _normalizeAppUrl(targetUrl);
   const cur = _currentAppUrl();
@@ -23,16 +43,18 @@ function updateAppHistory(targetUrl, { replace = false } = {}) {
     state._lastRoutedUrl = cur;
     return;
   }
+  _syncActiveModalHistory();
   // If a modal/drawer sentinel is currently top-of-stack:
   // - navigating to a DIFFERENT URL replaces that sentinel cleanly (no async history.back race)
   // - staying on the SAME URL pops the sentinel cleanly
-  if (state._activeModalHistory) {
-    const modalKey = state._activeModalHistory;
+  if (state._modalStack.length > 0) {
+    const modalKey = state._modalStack[state._modalStack.length - 1];
     if (norm === cur) {
       popModalHistory(modalKey);
       return;
     }
-    state._activeModalHistory = null;
+    state._modalStack = [];
+    _syncActiveModalHistory();
     if (typeof history !== "undefined" && typeof history.replaceState === "function") {
       history.replaceState({ fcApp: true, depth: Number(state._historyDepth || 0) }, "", norm);
     }
@@ -55,10 +77,12 @@ function updateAppHistory(targetUrl, { replace = false } = {}) {
 
 function pushModalHistory(modalKey) {
   if (!modalKey || state._routingFromPopstate) return;
-  if (state._activeModalHistory === modalKey) return;
+  _syncActiveModalHistory();
+  if (state._modalStack[state._modalStack.length - 1] === modalKey) return;
   const cur = _currentAppUrl();
   state._historyDepth = Number(state._historyDepth || 0) + 1;
-  state._activeModalHistory = modalKey;
+  state._modalStack.push(modalKey);
+  _syncActiveModalHistory();
   if (typeof history !== "undefined" && typeof history.pushState === "function") {
     history.pushState({ fcApp: true, fcModal: modalKey, depth: state._historyDepth }, "", cur);
   }
@@ -66,8 +90,14 @@ function pushModalHistory(modalKey) {
 }
 
 function popModalHistory(modalKey) {
-  if (!modalKey || state._activeModalHistory !== modalKey) return;
-  state._activeModalHistory = null;
+  if (!modalKey) return;
+  _syncActiveModalHistory();
+  const idx = state._modalStack.lastIndexOf(modalKey);
+  if (idx < 0) return;
+  const isTop = idx === state._modalStack.length - 1;
+  state._modalStack.splice(idx, 1);
+  _syncActiveModalHistory();
+  if (!isTop) return;
   state._suppressNextPopstate = true;
   state._historyDepth = Math.max(0, Number(state._historyDepth || 0) - 1);
   if (typeof window !== "undefined" && window.history && typeof window.history.back === "function") {
@@ -440,17 +470,30 @@ function handlePopState(ev) {
     state._historyDepth = Math.max(0, Number(state._historyDepth || 0) - 1);
   }
 
-  // Close open Moment Viewer (#watchModal) on Back swipe without leaving underlying view
+  // Always dismiss floating status popover on Back navigation
+  if (typeof closeStatusPopover === "function") closeStatusPopover();
+
+  _syncActiveModalHistory();
+  if (state._modalStack.length > 0) {
+    const top = state._modalStack[state._modalStack.length - 1];
+    if (st.fcModal !== top) {
+      state._modalStack.pop();
+      _syncActiveModalHistory();
+      closeModalByName(top, { fromPopstate: true });
+      state._lastRoutedUrl = _currentAppUrl();
+      return;
+    }
+  }
+
+  // Fallback close for Moment Viewer / Mobile Drawer if opened without stack entry
   if (state.watchPlaylistId && st.fcModal !== "watch") {
-    state._activeModalHistory = null;
+    _syncActiveModalHistory();
     if (typeof closeWatchMode === "function") closeWatchMode({ fromPopstate: true });
     state._lastRoutedUrl = _currentAppUrl();
     return;
   }
-
-  // Close open mobile hamburger drawer on Back swipe without leaving underlying view
   if (isMobileNavMenuOpen() && st.fcModal !== "mobile_menu") {
-    state._activeModalHistory = null;
+    _syncActiveModalHistory();
     closeMobileNavMenu({ fromPopstate: true });
     state._lastRoutedUrl = _currentAppUrl();
     return;
@@ -487,7 +530,8 @@ function watchActiveStreamingJob() {
 }
 
 async function pollJobs() {
-  if (isHostedMode()) return;
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (!localWorkbench) return;
   try {
     const data = await api("/api/jobs");
     state.watcher = data.watcher || state.watcher;
@@ -545,7 +589,7 @@ async function pollJobs() {
           _notifiedPlayableJobs.add(aj.quark_id);
           const who = aj.opp_name ? `vs ${aj.opp_name}` : String(aj.quark_id || "").split("-").pop();
           const targetQid = aj.quark_id;
-          toast(`● ${who} — Round 1 ready while remaining rounds stream`, {
+          toast(`● ${who}: Round 1 ready while remaining rounds stream`, {
             variant: "emerald",
             actionLabel: "▶ Open in Studio",
             durationMs: 10000,
@@ -706,7 +750,11 @@ function closeMobileNavMenu({ fromPopstate = false, consumeSentinel = false } = 
   _mobileNavMenuOpen = false;
   _syncMobileNavMenuDom();
   if (fromPopstate) {
-    if (state._activeModalHistory === "mobile_menu") state._activeModalHistory = null;
+    if (Array.isArray(state._modalStack)) {
+      const idx = state._modalStack.lastIndexOf("mobile_menu");
+      if (idx >= 0) state._modalStack.splice(idx, 1);
+    }
+    _syncActiveModalHistory();
   } else if (!consumeSentinel) {
     popModalHistory("mobile_menu");
   }
@@ -984,11 +1032,11 @@ async function checkForNewTakeoverResponses(silentInit = false) {
 }
 
 window.addEventListener("focus", () => {
-  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
-  if (isHostedMode() && state.auth && state.auth.authenticated && !localWorkbench) {
+  if (isHostedMode() && state.auth && state.auth.authenticated) {
+    // Always re-probe Companion health on tab focus (both unbound -> bound AND bound -> disconnect detection!)
     probeLocalCompanion().catch(() => {});
-    return;
   }
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   if (localWorkbench) {
     if (state.shareModal && !state.capabilities.has_cloud_token && typeof refreshShareModalConnectionStatus === "function") {
       refreshShareModalConnectionStatus(true);
@@ -1004,11 +1052,10 @@ window.addEventListener("focus", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
-  if (isHostedMode() && state.auth && state.auth.authenticated && !localWorkbench) {
+  if (isHostedMode() && state.auth && state.auth.authenticated) {
     probeLocalCompanion().catch(() => {});
-    return;
   }
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   if (localWorkbench) {
     if (state.shareModal && !state.capabilities.has_cloud_token && typeof refreshShareModalConnectionStatus === "function") {
       refreshShareModalConnectionStatus(true);

@@ -1912,7 +1912,7 @@ def get_protected_replay_quark_ids(data_dir: Path = DEFAULT_DATA_DIR) -> set[str
             return []
         return rows
 
-    for fname in ("annotations.jsonl", "set_notes.jsonl", "bookmarks.jsonl"):
+    for fname in ("annotations.jsonl", "set_notes.jsonl", "bookmarks.jsonl", "takeover_responses.jsonl"):
         for rec in _scan_jsonl(fname):
             qid = str(rec.get("quark_id") or "").strip()
             if qid:

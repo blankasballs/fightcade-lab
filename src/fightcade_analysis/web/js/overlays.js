@@ -94,7 +94,11 @@ async function fetchOverlayData(url) {
     if (tok) fetchOpts.headers = { "X-Fightcade-Lab-Token": tok };
   }
   const resp = await fetch(fetchUrl, fetchOpts);
-  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  if (!resp.ok) {
+    const err = new Error("HTTP " + resp.status);
+    err.status = resp.status;
+    throw err;
+  }
   const data = await _decodeOverlayPayload(resp);
   data._p1Ev = buildInputEvents(data.frames || [], 0);
   data._p2Ev = buildInputEvents(data.frames || [], 1);

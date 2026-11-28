@@ -711,10 +711,39 @@ def update_byoc_settings(
 def disconnect_byoc(
     *,
     data_dir: Path = DEFAULT_DATA_DIR,
+    delete_remote: bool = False,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
-    """Remove local BYOC config and disconnect R2 credentials on fightcadelab.com."""
+    """Remove local BYOC config, disconnect cloud credentials, and optionally delete remote synced objects."""
     cloud_token = get_cloud_token(data_dir)
+    deleted_remote_objects = 0
+    deleted_remote_matches = 0
+
+    if delete_remote:
+        cfg = load_byoc_config(data_dir)
+        if cfg:
+            synced_matches = cfg.get("synced_matches") or {}
+            for old_qid, entry in list(synced_matches.items()):
+                if not isinstance(entry, dict):
+                    continue
+                for old_key in entry.get("keys") or []:
+                    try:
+                        delete_object(cfg, str(old_key), session=session)
+                        deleted_remote_objects += 1
+                    except ByocError:
+                        pass
+                if cloud_token:
+                    try:
+                        _cloud_request(
+                            "DELETE",
+                            f"/api/byoc/matches/{old_qid}",
+                            cloud_token=cloud_token,
+                            session=session,
+                        )
+                    except ByocError:
+                        pass
+                deleted_remote_matches += 1
+
     if cloud_token:
         try:
             _cloud_request("DELETE", "/api/byoc/config", cloud_token=cloud_token, session=session)
@@ -727,7 +756,10 @@ def disconnect_byoc(
         except OSError:
             pass
     _set_sync_runtime(syncing=False, last_error=None, active_quark_id=None)
-    return get_byoc_status(data_dir)
+    status = get_byoc_status(data_dir)
+    status["deleted_remote_objects"] = deleted_remote_objects
+    status["deleted_remote_matches"] = deleted_remote_matches
+    return status
 
 
 # ---------------------------------------------------------------------------
@@ -889,10 +921,13 @@ def sync_match_to_byoc(
     if not round_key_map:
         raise FileNotFoundError(f"No round MP4 files found for {qid}")
 
-    # Enforce strict rolling cap_gb BEFORE upload (evicting oldest remote sets only; never local files!)
+    # Enforce strict rolling cap_gb BEFORE upload (evicting oldest unprotected remote sets only; never local files!)
+    from fightcade_analysis.round_renderer import get_protected_replay_quark_ids
+
     cap_gb = float(cfg.get("cap_gb", DEFAULT_BYOC_CAP_GB))
     cap_bytes = int(cap_gb * BYTES_PER_GB)
     synced_matches: dict[str, dict[str, Any]] = dict(cfg.get("synced_matches") or {})
+    protected_qids = get_protected_replay_quark_ids(data_dir)
     evicted: list[str] = []
 
     def _current_other_bytes() -> int:
@@ -903,7 +938,11 @@ def sync_match_to_byoc(
         )
 
     candidates = sorted(
-        ((oq, entry) for oq, entry in synced_matches.items() if oq != qid and isinstance(entry, dict)),
+        (
+            (oq, entry)
+            for oq, entry in synced_matches.items()
+            if oq != qid and oq not in protected_qids and isinstance(entry, dict)
+        ),
         key=lambda kv: (int(kv[1].get("played_at") or 0), str(kv[1].get("synced_at") or ""), kv[0]),
     )
     while _current_other_bytes() + set_bytes > cap_bytes and candidates:
@@ -923,6 +962,12 @@ def sync_match_to_byoc(
     if evicted:
         cfg["synced_matches"] = synced_matches
         save_byoc_config(cfg, data_dir=data_dir)
+
+    if _current_other_bytes() + set_bytes > cap_bytes:
+        raise ByocError(
+            f"Cloud storage cap ({cap_gb:.1f} GB) is full with sets protected by notes, playlists, or labbed answers. "
+            "Raise your rolling cap or remove notes to free space."
+        )
 
     # Upload all objects for this match set
     uploaded_keys: list[str] = []

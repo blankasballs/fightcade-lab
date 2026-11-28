@@ -143,6 +143,10 @@ function updateStatusPillUi() {
       pillTxt.textContent = "Reconnect Companion";
       return;
     }
+    if (state.companionTokenStale) {
+      pillTxt.textContent = "Reconnect Needed";
+      return;
+    }
     if (state.companionBridge && state.companionBridge.reachable) {
       pillTxt.textContent = "Connect Companion";
       return;
@@ -237,6 +241,20 @@ function buildStatusPopoverHtml() {
         <div class="pop-summary">Your local Companion is connected to a different account. Reconnect to switch to ${esc(displayName)}.</div>
         <div class="pop-section">
           <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>
+          <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+        </div>
+      `;
+    }
+
+    if (state.companionTokenStale) {
+      return `
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="font-size:13.5px;">Desktop Companion</strong>
+          <span class="pill busy">Reconnect Needed</span>
+        </div>
+        <div class="pop-summary">Your Companion pairing expired or was rotated. Reconnect once to restore local Replay Studio and Takeover here.</div>
+        <div class="pop-section">
+          <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Reconnect Companion</a>
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
         </div>
       `;

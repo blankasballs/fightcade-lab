@@ -185,7 +185,7 @@ _CROSS_ORIGIN_GET_EXACT = frozenset(
         "/api/byoc/status",
     }
 )
-_CROSS_ORIGIN_MEDIA_PREFIXES = ("/replays/", "/responses/", "/clips/")
+_CROSS_ORIGIN_MEDIA_PREFIXES = ("/replays/", "/responses/", "/clips/", "/share_exports/")
 _CROSS_ORIGIN_POST_EXACT = frozenset(
     {
         "/api/companion/pair",
@@ -198,6 +198,7 @@ _CROSS_ORIGIN_POST_EXACT = frozenset(
         "/api/set-notes",
         "/api/focus-goals",
         "/api/playlists",
+        "/api/queue/status",
         "/api/takeover",
         "/api/share/prepare",
         "/api/share/publish",
@@ -2113,7 +2114,22 @@ def make_handler(
                 self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
                 return
             if req_path == "/api/byoc/config":
-                self._send_json(HTTPStatus.OK, disconnect_byoc(data_dir=data_root))
+                qs = parse_qs(urlsplit(self.path).query)
+                raw_del = (qs.get("delete_remote") or [""])[0].strip().lower()
+                delete_remote = raw_del in ("1", "true", "yes")
+                if not delete_remote:
+                    raw_len = int(self.headers.get("Content-Length") or "0")
+                    if 0 < raw_len <= 16_384:
+                        try:
+                            body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+                            if isinstance(body, dict):
+                                delete_remote = bool(body.get("delete_remote", False))
+                        except (ValueError, UnicodeDecodeError):
+                            pass
+                self._send_json(
+                    HTTPStatus.OK,
+                    disconnect_byoc(data_dir=data_root, delete_remote=delete_remote),
+                )
                 return
             m_pl_item_del = _PLAYLIST_ITEM_DELETE_API_RE.match(req_path)
             if m_pl_item_del:
@@ -2202,6 +2218,16 @@ class _FightcadeHTTPServer(ThreadingHTTPServer):
     # disabling it on win32 ensures clean immediate WSAEADDRINUSE (10048) detection.
     allow_reuse_address = sys.platform != "win32"
 
+    def server_close(self) -> None:
+        owned = getattr(self, "_fc_owned_workers", ()) or ()
+        for worker in owned:
+            try:
+                worker.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self._fc_owned_workers = ()  # type: ignore[attr-defined]
+        super().server_close()
+
 
 def create_server(
     *,
@@ -2222,18 +2248,46 @@ def create_server(
     async_bake_drills: bool = True,
     pro_corpus_enabled: bool | None = None,
     watch_matches: bool = False,
+    auto_mobile_render: bool = True,
+    watch_responses: bool | None = None,
 ) -> ThreadingHTTPServer:
-    watcher = match_watcher or LiveMatchWatcher(data_dir=data_dir)
-    if watch_matches and match_watcher is None:
-        watcher.start()
+    owned_workers: list[Any] = []
+    proc_queue_holder: list[ProcessingQueue] = []
+
+    if match_watcher is not None:
+        watcher = match_watcher
+    else:
+        def _on_live_match_scanned(qid: str, persp: int) -> None:
+            if auto_mobile_render and proc_queue_holder:
+                proc_queue_holder[0].enqueue(qid, perspective=persp, source="live_watcher")
+
+        watcher = LiveMatchWatcher(
+            data_dir=data_dir,
+            on_match_scanned=_on_live_match_scanned if auto_mobile_render else None,
+        )
+
+    if processing_queue is not None:
+        proc_queue = processing_queue
+    else:
+        proc_queue = ProcessingQueue(data_dir=data_dir, is_live_match_fn=watcher.is_in_match)
+    proc_queue_holder.append(proc_queue)
+
+    should_watch_responses = watch_matches if watch_responses is None else bool(watch_responses)
+    if response_watcher is not None:
+        resp_watcher: TakeoverExportWatcher | None = response_watcher
+    elif should_watch_responses:
+        resp_watcher = TakeoverExportWatcher(data_dir=data_dir)
+    else:
+        resp_watcher = None
+
     handler_cls = make_handler(
         data_dir=data_dir,
         auto_refresh_index=auto_refresh_index,
         takeover_launcher=takeover_launcher,
         takeover_manager=takeover_manager,
         match_watcher=watcher,
-        response_watcher=response_watcher,
-        processing_queue=processing_queue,
+        response_watcher=resp_watcher,
+        processing_queue=proc_queue,
         insight_runner=insight_runner,
         pro_search_service=pro_search_service,
         capabilities_fn=capabilities_fn,
@@ -2244,8 +2298,21 @@ def create_server(
         bound_host=host,
     )
     srv = _FightcadeHTTPServer((host, port), handler_cls)
+
+    if processing_queue is None and (watch_matches or should_watch_responses):
+        proc_queue.start()
+        owned_workers.append(proc_queue)
+    if response_watcher is None and resp_watcher is not None:
+        resp_watcher.start()
+        owned_workers.append(resp_watcher)
+    if match_watcher is None and watch_matches:
+        watcher.start()
+        owned_workers.append(watcher)
+
+    srv._fc_owned_workers = tuple(owned_workers)  # type: ignore[attr-defined]
     srv.fc_watcher = watcher  # type: ignore[attr-defined]
-    srv.fc_response_watcher = response_watcher  # type: ignore[attr-defined]
+    srv.fc_response_watcher = resp_watcher  # type: ignore[attr-defined]
+    srv.fc_processing_queue = proc_queue  # type: ignore[attr-defined]
     return srv
 
 
@@ -2274,23 +2341,17 @@ def main(argv: list[str] | None = None) -> int:
 
     bind_host = "0.0.0.0" if args.lan else str(args.host)
 
-    proc_queue_holder: list[ProcessingQueue] = []
-
-    def _on_live_match_scanned(qid: str, persp: int) -> None:
-        if not args.no_auto_mobile_render and proc_queue_holder:
-            proc_queue_holder[0].enqueue(qid, perspective=persp, source="live_watcher")
-
-    watcher = LiveMatchWatcher(data_dir=args.data_dir, on_match_scanned=_on_live_match_scanned)
-    response_watcher = TakeoverExportWatcher(data_dir=args.data_dir)
-    proc_queue = ProcessingQueue(data_dir=args.data_dir, is_live_match_fn=watcher.is_in_match)
-    proc_queue_holder.append(proc_queue)
     ins_runner: Any | None = None
     pro_svc: Any | None = None
+    live_match_checker: list[Callable[[], bool]] = []
     if is_pro_corpus_opt_in(args.data_dir):
         from fightcade_analysis.insights import InsightJobRunner, ProSearchService
 
-        ins_runner = InsightJobRunner(data_dir=args.data_dir, is_live_match_fn=watcher.is_in_match)
-        pro_svc = ProSearchService(data_dir=args.data_dir, is_live_match_fn=watcher.is_in_match)
+        def _is_in_match() -> bool:
+            return bool(live_match_checker and live_match_checker[0]())
+
+        ins_runner = InsightJobRunner(data_dir=args.data_dir, is_live_match_fn=_is_in_match)
+        pro_svc = ProSearchService(data_dir=args.data_dir, is_live_match_fn=_is_in_match)
 
     try:
         server = create_server(
@@ -2298,11 +2359,11 @@ def main(argv: list[str] | None = None) -> int:
             port=args.port,
             data_dir=args.data_dir,
             auto_refresh_index=not args.no_auto_refresh,
-            match_watcher=watcher,
-            response_watcher=response_watcher,
-            processing_queue=proc_queue,
             insight_runner=ins_runner,
             pro_search_service=pro_svc,
+            watch_matches=not args.no_watch_matches,
+            auto_mobile_render=not args.no_auto_mobile_render,
+            watch_responses=True,
         )
     except OSError as exc:
         if _is_port_in_use_error(exc):
@@ -2315,10 +2376,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         raise
 
-    proc_queue.start()
-    response_watcher.start()
-    if not args.no_watch_matches:
-        watcher.start()
+    watcher: LiveMatchWatcher = server.fc_watcher  # type: ignore[attr-defined]
+    response_watcher: TakeoverExportWatcher = server.fc_response_watcher  # type: ignore[attr-defined]
+    proc_queue: ProcessingQueue = server.fc_processing_queue  # type: ignore[attr-defined]
+    live_match_checker.append(watcher.is_in_match)
 
     actual_port = server.server_address[1]
     desktop_name, is_interactive = get_windows_desktop_name()
