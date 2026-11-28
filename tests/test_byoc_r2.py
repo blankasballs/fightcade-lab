@@ -646,8 +646,8 @@ sandbox._mockMatchesResp = mockMatchesResp;
     res = _run_node(script)
 
     assert res["navMatchesVisible"] is True
-    assert "Watch your full matches on mobile" in res["funnelHtml"]
-    assert "How this stays free →" in res["funnelHtml"]
+    assert "Review full matches locally on your PC" in res["funnelHtml"]
+    assert "How it stays free →" in res["funnelHtml"]
     assert "openAboutExplainer()" in res["funnelHtml"]
     assert "—" not in res["funnelHtml"] and "&mdash;" not in res["funnelHtml"].lower()
 

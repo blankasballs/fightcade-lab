@@ -6,6 +6,12 @@ async function loadHomeWorkbench() {
     const u = state.username || DEFAULT_USER;
     const data = await api(`/api/home?username=${encodeURIComponent(u)}`);
     state.homeData = data;
+    if (typeof data.has_companion === "boolean" && state.auth) {
+      state.auth.has_companion = data.has_companion;
+    }
+    if (typeof data.has_byoc === "boolean" && state.auth) {
+      state.auth.has_byoc = data.has_byoc;
+    }
     if (data.capabilities) {
       state.capabilities = { ...state.capabilities, ...data.capabilities };
     }
@@ -43,7 +49,11 @@ function renderHomeWorkbench() {
   const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   if (isHostedMode() && (!state.auth.authenticated || (!localWorkbench && !latest))) {
     const releasesHref = esc(safeHref(`${GITHUB_REPO_URL}/releases`));
+    const mobile = typeof isMobileDevice === "function" ? isMobileDevice() : false;
     if (!state.auth.authenticated) {
+      const signedOutSecondaryCta = mobile
+        ? `<button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>`
+        : `<a class="btn-link" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>`;
       heroHtml = `
         <div class="hero-card">
           <div class="hero-welcome-grid">
@@ -53,7 +63,7 @@ function renderHomeWorkbench() {
               <div class="hero-meta">Full-match Replay Studio and Replay Takeover run locally in the free Windows Companion. Sign in here to access your shared clips, playlists, and coaching replies from any device.</div>
               <div class="hero-actions">
                 <a class="btn-link primary" href="/api/auth/discord/start?next=%2F">Sign in with Discord</a>
-                <a class="btn-link" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>
+                ${signedOutSecondaryCta}
               </div>
             </div>
             <div class="hero-welcome-art">
@@ -67,26 +77,48 @@ function renderHomeWorkbench() {
     }
 
     const displayName = (state.auth.user && state.auth.user.discord_username) || d.username || "Player";
-    const reachable = Boolean(state.companionBridge && state.companionBridge.reachable);
-    const mismatch = Boolean(state.companionAccountMismatch);
+    const reachable = Boolean(!mobile && state.companionBridge && state.companionBridge.reachable);
+    const mismatch = Boolean(!mobile && state.companionAccountMismatch);
+    const hasCompanion = Boolean(
+      (state.auth && state.auth.has_companion) ||
+      (state.auth && state.auth.user && state.auth.user.has_companion) ||
+      d.has_companion
+    );
+    const hasByoc = Boolean((state.auth && state.auth.has_byoc) || d.has_byoc || state.hostedByocConnected);
     const clipsCta = Number(pulse.notes_total || 0) > 0
       ? `<button class="sm" onclick="navigateTo('notes')">Open My Shared Clips →</button>`
       : "";
-    const byocSetupCta = `<button class="sm" onclick="navigateTo('matches')">Set up mobile replay sync →</button>`;
 
-    let companionCta = "";
-    let companionHint = "";
-    if (mismatch) {
-      companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`;
-      companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
-    } else if (reachable) {
-      companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
-      companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+    let hostedActions = "";
+    let heroMetaText = "";
+    if (mobile) {
+      const mobileSyncCta = !hasByoc
+        ? `<button class="primary sm" onclick="navigateTo('matches')">Looking for your replays? Set up Mobile Sync →</button>`
+        : "";
+      hostedActions = `<div class="hero-actions">${mobileSyncCta}${clipsCta}</div>`;
+      heroMetaText = "Your shared moments, playlists, and coaching replies stay accessible here. Link your own free cloud storage in the desktop Companion to stream full 60fps replays on mobile.";
     } else {
-      companionCta = `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>`;
-      companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;
+      const byocSetupCta = !hasByoc
+        ? `<button class="sm" onclick="navigateTo('matches')">Set up mobile replay sync →</button>`
+        : "";
+      let companionCta = "";
+      let companionHint = "";
+      if (mismatch) {
+        companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+      } else if (reachable) {
+        companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+      } else if (hasCompanion) {
+        companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;
+      } else {
+        companionCta = `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;
+      }
+      hostedActions = `<div class="hero-actions">${companionCta}${byocSetupCta}${clipsCta}</div>${companionHint}`;
+      heroMetaText = "Connect the Windows Companion to review full local matches and launch Replay Takeover right here. Your shared moments, playlists, and coaching replies stay accessible on any device.";
     }
-    const hostedActions = `<div class="hero-actions">${companionCta}${byocSetupCta}${clipsCta}</div>${companionHint}`;
 
     heroHtml = `
       <div class="hero-card">
@@ -94,7 +126,7 @@ function renderHomeWorkbench() {
           <div>
             <div class="hero-eyebrow"><span class="dot"></span><span>FIGHTCADE LAB · CLOUD</span></div>
             <div class="hero-headline" style="font-size:22px;">Welcome back, ${esc(displayName)}</div>
-            <div class="hero-meta">Connect the Windows Companion to review full local matches and launch Replay Takeover right here. Your shared moments, playlists, and coaching replies stay accessible on any device.</div>
+            <div class="hero-meta">${heroMetaText}</div>
             ${hostedActions}
           </div>
           <div class="hero-welcome-art">

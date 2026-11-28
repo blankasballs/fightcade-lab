@@ -53,6 +53,7 @@ const state = {
     user: null,
     quota: null,
     has_byoc: false,
+    has_companion: false,
   },
   capabilities: {
     mode: APP_MODE,
@@ -1269,6 +1270,14 @@ function syncModeAndStatusChrome() {
 
 async function probeLocalCompanion() {
   if (!isHostedMode()) return false;
+  if (isMobileDevice()) {
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+    state.companionConnected = false;
+    state.companionAccountMismatch = false;
+    state.companionTokenStale = false;
+    syncModeAndStatusChrome();
+    return false;
+  }
   if (!state.auth || !state.auth.authenticated) {
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
     state.companionConnected = false;
@@ -1529,6 +1538,21 @@ function isTouchDevice() {
   return Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 }
 
+function isMobileDevice() {
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const ua = String((nav && nav.userAgent) || "");
+  if (/Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile\b/i.test(ua)) {
+    return true;
+  }
+  const coarse = Boolean(
+    typeof window !== "undefined" &&
+    window.matchMedia &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+  const maxTouch = Number((nav && nav.maxTouchPoints) || 0);
+  return Boolean(coarse && maxTouch > 1);
+}
+
 function isMobileMode() {
   const narrow = Boolean(window.matchMedia && window.matchMedia("(max-width: 899px)").matches);
   return narrow || isTouchDevice();
@@ -1588,12 +1612,13 @@ async function loadAuthState() {
       user: res.user || null,
       quota: res.quota || null,
       has_byoc: Boolean(res.has_byoc),
+      has_companion: Boolean(res.has_companion || (res.user && res.user.has_companion)),
     };
     if (state.auth.user && !state.username) {
       state.username = state.auth.user.fightcade_username || state.auth.user.discord_username || "";
     }
   } catch (_) {
-    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false };
+    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };
   }
   syncModeAndStatusChrome();
   renderAuthControls();
@@ -1726,7 +1751,7 @@ async function logoutAccount() {
     state.companionAccountMismatch = false;
     state.companionTokenStale = false;
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
-    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false };
+    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };
     state.capabilities.can_takeover = false;
     state.capabilities.companion_paired = false;
     state.capabilities.has_cloud_token = false;

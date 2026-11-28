@@ -292,8 +292,8 @@ def test_hosted_keeps_nav_matches_visible_and_renders_guided_funnel():
     assert res["filterCardHidden"] is True
     assert res["apiCalls"] == []
     assert res["toastCalls"] == []
-    assert "Watch your full matches on mobile" in res["matchListHtml"]
-    assert "How this stays free →" in res["matchListHtml"]
+    assert "Review full matches locally on your PC" in res["matchListHtml"]
+    assert "How it stays free →" in res["matchListHtml"]
     assert "Download Windows Companion →" in res["matchListHtml"]
     assert "https://github.com/blankasballs/fightcade-lab/releases" in res["matchListHtml"]
 
@@ -469,3 +469,152 @@ vm.runInContext(fs.readFileSync({json.dumps(str(STATE_JS))}, "utf8"), sandbox);
     assert res["tokenAfterLogout"] == ""
     assert res["boundAfterLogout"] is False
     assert res["mediaFetchHeaders"][0]["X-Fightcade-Lab-Token"] == "fcl_local_tok_1"
+
+
+def test_mobile_vs_desktop_and_has_companion_hosted_ux_states():
+    def _eval_device(ua: str, inner_width: int, coarse: bool, max_touch: int) -> dict:
+        script = f"""
+const fs = require("fs");
+const vm = require("vm");
+const elements = Object.create(null);
+function makeEl(id) {{
+  if (!elements[id]) {{
+    elements[id] = {{
+      id, innerHTML: "", textContent: "", value: "", style: {{}}, dataset: {{}},
+      classList: {{ _set: new Set(), add(...c){{c.forEach(x=>this._set.add(x));}}, remove(...c){{c.forEach(x=>this._set.delete(x));}}, toggle(c,f){{ if(f===undefined){{this._set.has(c)?this._set.delete(c):this._set.add(c);}} else if(f) this._set.add(c); else this._set.delete(c); }}, contains(c){{return this._set.has(c);}} }},
+      setAttribute(){{}}, getAttribute(){{return null;}}, addEventListener(){{}}, querySelector:()=>null, querySelectorAll:()=>[],
+    }};
+  }}
+  return elements[id];
+}}
+const sandbox = {{
+  console,
+  navigator: {{ userAgent: {json.dumps(ua)}, maxTouchPoints: {max_touch} }},
+  window: {{
+    innerWidth: {inner_width},
+    __FC_BOOTSTRAP__: {{ mode: "hosted_web", initialRoute: "" }},
+    location: {{ pathname: "/", search: "", hash: "", origin: "https://fightcadelab.com" }},
+    history: {{ pushState(){{}}, replaceState(){{}}, back(){{}} }},
+    addEventListener(){{}},
+    matchMedia: (q) => ({{
+      matches: q.includes("pointer: coarse") ? {json.dumps(coarse)} : (q.includes("max-width: 899px") ? {json.dumps(inner_width <= 899)} : false),
+    }}),
+  }},
+  document: {{
+    documentElement: {{ getAttribute: () => "dark" }},
+    body: {{ classList: {{ toggle(){{}} }} }},
+    getElementById: (id) => makeEl(id),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {{}},
+  }},
+  HTMLVideoElement: {{ prototype: {{}} }},
+  localStorage: {{ getItem: () => null, setItem(){{}}, removeItem(){{}} }},
+  Date, Intl, Set, Map, Math, Number, String, Array, Object, Boolean, JSON, Promise, URLSearchParams, encodeURIComponent, decodeURIComponent,
+  setTimeout: () => 0, clearTimeout: () => {{}},
+  updateStatusPillUi: () => {{}},
+  renderStatusPopover: () => {{}},
+  _elements: elements,
+}};
+sandbox.window.document = sandbox.document;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(STATE_JS))}, "utf8"), sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(HOME_JS))}, "utf8"), sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(MATCHES_JS))}, "utf8"), sandbox);
+
+const out = vm.runInContext(`(() => {{
+  const isMob = isMobileDevice();
+  state.homeData = {{
+    latest_match: null, recent_matches: [],
+    focus_goals: {{ active: [], graduated_count: 0, max_active: 3 }},
+    playlists: [], playlists_total: 0,
+    pulse: {{ notes_total: 1, matchups_count: 1, untriaged_marks: 0, latest_insight: null }},
+  }};
+  state.companionConnected = false;
+  state.companionBridge = {{ connected: false, reachable: false, install_id: null, cloud_user_id: null }};
+  state.companionAccountMismatch = false;
+
+  // Signed out
+  state.auth = {{ authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false }};
+  renderHostedByocFunnel(false);
+  const matchesSignedOut = _elements["matchList"].innerHTML;
+  renderHomeWorkbench();
+  const homeSignedOut = _elements["homeContent"].innerHTML;
+
+  // Signed in, has_companion = false
+  state.auth = {{ authenticated: true, user: {{ user_id: "u1", discord_username: "KenMain" }}, quota: null, has_byoc: false, has_companion: false }};
+  renderHostedByocFunnel(true);
+  const matchesNoComp = _elements["matchList"].innerHTML;
+  renderHomeWorkbench();
+  const homeNoComp = _elements["homeContent"].innerHTML;
+
+  // Signed in, has_companion = true
+  state.auth = {{ authenticated: true, user: {{ user_id: "u1", discord_username: "KenMain", has_companion: true }}, quota: null, has_byoc: false, has_companion: true }};
+  renderHostedByocFunnel(true);
+  const matchesWithComp = _elements["matchList"].innerHTML;
+  renderHomeWorkbench();
+  const homeWithComp = _elements["homeContent"].innerHTML;
+
+  return {{ isMob, matchesSignedOut, homeSignedOut, matchesNoComp, homeNoComp, matchesWithComp, homeWithComp }};
+}})()`, sandbox);
+console.log(JSON.stringify(out));
+"""
+        return _run_node(script)
+
+    # 1. Mobile Android device
+    mob = _eval_device(
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36",
+        390,
+        True,
+        5,
+    )
+    assert mob["isMob"] is True
+    # Signed-out mobile: no Windows download CTA
+    assert "Looking for your replays?" in mob["matchesSignedOut"]
+    assert "Sign in with Discord" in mob["matchesSignedOut"]
+    assert "Download Windows Companion" not in mob["matchesSignedOut"]
+    assert "Download Windows Companion" not in mob["homeSignedOut"]
+    # Signed-in mobile + has_companion=false
+    assert "Looking for your replays?" in mob["matchesNoComp"]
+    assert "How it stays free →" in mob["matchesNoComp"]
+    assert "Download Windows Companion" not in mob["matchesNoComp"]
+    assert "Looking for your replays? Set up Mobile Sync →" in mob["homeNoComp"]
+    assert "Download Windows Companion" not in mob["homeNoComp"]
+    # Signed-in mobile + has_companion=true
+    assert "Looking for your replays?" in mob["matchesWithComp"]
+    assert "Windows Companion linked on your PC" in mob["matchesWithComp"]
+    assert "Status menu -&gt; Mobile Replay Sync" in mob["matchesWithComp"]
+    assert "Download Windows Companion" not in mob["matchesWithComp"]
+    assert "Looking for your replays? Set up Mobile Sync →" in mob["homeWithComp"]
+    assert "Download Windows Companion" not in mob["homeWithComp"]
+    for html_chunk in (
+        mob["matchesSignedOut"], mob["homeSignedOut"], mob["matchesNoComp"],
+        mob["homeNoComp"], mob["matchesWithComp"], mob["homeWithComp"],
+    ):
+        assert "—" not in html_chunk and "&mdash;" not in html_chunk.lower()
+
+    # 2. Narrow desktop split-screen (innerWidth: 800, Windows UA, fine pointer) MUST NOT be misclassified as mobile!
+    narrow_desk = _eval_device(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+        800,
+        False,
+        0,
+    )
+    assert narrow_desk["isMob"] is False
+    # Desktop + has_companion=false -> primary Download Windows Companion
+    assert "Review full matches locally on your PC" in narrow_desk["matchesNoComp"]
+    assert "Download Windows Companion →" in narrow_desk["matchesNoComp"]
+    assert "Download Windows Companion →" in narrow_desk["homeNoComp"]
+    # Desktop + has_companion=true (offline) -> Start your Fightcade Lab Companion + Connect Companion (NOT primary download)
+    assert "Start your Fightcade Lab Companion" in narrow_desk["matchesWithComp"]
+    assert 'href="fightcadelab://pair">Connect Companion</a>' in narrow_desk["matchesWithComp"]
+    assert "Need to reinstall?" in narrow_desk["matchesWithComp"]
+    assert "Download Windows Companion" not in narrow_desk["matchesWithComp"]
+    assert "Brave users: allow Shields for this site" in narrow_desk["matchesWithComp"]
+    assert 'href="fightcadelab://pair">Connect Companion</a>' in narrow_desk["homeWithComp"]
+    assert "Download Windows Companion" not in narrow_desk["homeWithComp"]
+    for html_chunk in (
+        narrow_desk["matchesNoComp"], narrow_desk["homeNoComp"],
+        narrow_desk["matchesWithComp"], narrow_desk["homeWithComp"],
+    ):
+        assert "—" not in html_chunk and "&mdash;" not in html_chunk.lower()
