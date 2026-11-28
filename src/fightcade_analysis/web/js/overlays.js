@@ -62,12 +62,28 @@ function toggleOverlayOpt(key) {
   }
 }
 
+async function _decodeOverlayPayload(resp) {
+  if (typeof resp.arrayBuffer === "function") {
+    const buf = await resp.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b && typeof DecompressionStream === "function") {
+      const ds = new DecompressionStream("gzip");
+      const decompressedStream = new Blob([bytes]).stream().pipeThrough(ds);
+      const text = await new Response(decompressedStream).text();
+      return JSON.parse(text);
+    }
+    const text = new TextDecoder("utf-8").decode(bytes);
+    return JSON.parse(text);
+  }
+  return await resp.json();
+}
+
 async function fetchOverlayData(url) {
   if (!url) return null;
   if (state.overlayCache[url]) return state.overlayCache[url];
   const resp = await fetch(url);
   if (!resp.ok) throw new Error("HTTP " + resp.status);
-  const data = await resp.json();
+  const data = await _decodeOverlayPayload(resp);
   data._p1Ev = buildInputEvents(data.frames || [], 0);
   data._p2Ev = buildInputEvents(data.frames || [], 1);
   state.overlayCache[url] = data;

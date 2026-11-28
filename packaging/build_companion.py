@@ -88,18 +88,55 @@ def stage_companion_assets(dist_dir: Path) -> dict[str, list[str]]:
     return {"copied": copied}
 
 
-def verify_clean_companion_dir(dist_dir: Path) -> None:
+def verify_clean_companion_dir(dist_dir: Path, *, allow_bundled_tools: bool = False) -> None:
     """Assert no forbidden binaries, secrets, or bulk corpus scraping scripts exist in `dist_dir`."""
-    forbidden_names = {
+    dist_root = dist_dir.resolve()
+    always_forbidden = {
         "fcadefbneo.exe",
-        "fcadefbneo_fast.exe",
-        "ffmpeg.exe",
         "sfiii3nr1.zip",
         ".env",
+        "habit_rollup.ps1",
+        "verified_habits.ps1",
     }
-    for p in dist_dir.rglob("*"):
-        if p.name.lower() in forbidden_names:
+    bundled_tool_allowed_rel = {
+        "bin/fcadefbneo_fast.exe",
+        "tools/ffmpeg.exe",
+    }
+    for p in dist_root.rglob("*"):
+        name_l = p.name.lower()
+        if name_l in always_forbidden:
             raise RuntimeError(f"Forbidden file detected in Companion staging dir: {p}")
+        if name_l in ("fcadefbneo_fast.exe", "ffmpeg.exe"):
+            rel = p.relative_to(dist_root).as_posix().lower()
+            if not (allow_bundled_tools and rel in bundled_tool_allowed_rel):
+                raise RuntimeError(f"Forbidden file detected in Companion staging dir: {p}")
+
+
+def stage_bundled_tools(dist_dir: Path, tools_src_dir: Path) -> dict[str, list[str]]:
+    """Copy verified external tools (`bin/fcadefbneo_fast.exe` + `tools/ffmpeg.exe` + licenses) into `dist_dir`."""
+    dist = dist_dir.resolve()
+    src_root = tools_src_dir.resolve()
+    staged: list[str] = []
+
+    expected_files = (
+        ("bin/fcadefbneo_fast.exe", True),
+        ("bin/fcadefbneo_fast_license.txt", True),
+        ("tools/ffmpeg.exe", True),
+        ("tools/FFMPEG_LICENSE.txt", False),
+    )
+    for rel, required in expected_files:
+        src = src_root / rel
+        if not src.is_file():
+            if required:
+                raise FileNotFoundError(f"Missing required bundled tool artifact: {src}")
+            continue
+        dst = dist / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        staged.append(rel)
+
+    verify_clean_companion_dir(dist, allow_bundled_tools=True)
+    return {"staged_tools": staged}
 
 
 def write_entrypoint_stub(out_path: Path) -> Path:
@@ -129,7 +166,12 @@ def write_sha256sums(dist_dir: Path, artifact_names: list[str]) -> Path:
     return sums_path
 
 
-def build_nuitka(output_dir: Path, *, dry_run: bool = False) -> list[str]:
+def build_nuitka(
+    output_dir: Path,
+    *,
+    dry_run: bool = False,
+    bundle_tools_dir: Path | None = None,
+) -> list[str]:
     entry = write_entrypoint_stub(output_dir / "_companion_main.py")
     favicon_ico = REPO_ROOT / "src" / "fightcade_analysis" / "web" / "favicon.ico"
     cmd = [
@@ -157,6 +199,8 @@ def build_nuitka(output_dir: Path, *, dry_run: bool = False) -> list[str]:
         standalone_dir = output_dir / "_companion_main.dist"
         if standalone_dir.is_dir():
             stage_companion_assets(standalone_dir)
+            if bundle_tools_dir is not None:
+                stage_bundled_tools(standalone_dir, bundle_tools_dir)
     return cmd
 
 
@@ -165,14 +209,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "dist" / "companion")
     parser.add_argument("--stage-only", action="store_true", help="Only stage assets & run exclusion audit")
     parser.add_argument("--dry-run", action="store_true", help="Print Nuitka command without executing")
+    parser.add_argument(
+        "--bundle-tools-dir",
+        type=Path,
+        default=None,
+        help="Optional staging directory containing verified bin/fcadefbneo_fast.exe & tools/ffmpeg.exe",
+    )
     args = parser.parse_args(argv)
 
     if args.stage_only:
         res = stage_companion_assets(args.output_dir)
-        print(f"Staged clean Companion assets into {args.output_dir}: {res['copied']}")
+        if args.bundle_tools_dir is not None:
+            res.update(stage_bundled_tools(args.output_dir, args.bundle_tools_dir))
+        print(f"Staged clean Companion assets into {args.output_dir}: {res}")
         return 0
 
-    cmd = build_nuitka(args.output_dir, dry_run=args.dry_run)
+    cmd = build_nuitka(args.output_dir, dry_run=args.dry_run, bundle_tools_dir=args.bundle_tools_dir)
     print("Nuitka command:", " ".join(cmd))
     return 0
 

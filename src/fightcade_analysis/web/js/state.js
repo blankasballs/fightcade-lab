@@ -1333,36 +1333,6 @@ function syncProCorpusGateUi() {
   }
 }
 
-function syncGrouflonGuideUi() {
-  const banner = document.getElementById("grouflonBanner");
-  if (!banner) return;
-  const caps = state.capabilities || {};
-  const dismissed = localStorage.getItem("fc_dismiss_grouflon_banner") === "1";
-  const show = caps.mode === "local_companion" && caps.has_grouflon === false && !dismissed;
-  banner.classList.toggle("hidden", !show);
-  const targetEl = document.getElementById("grouflonTargetDir");
-  if (targetEl) {
-    const fbDir = (caps.environment && caps.environment.fbneo_dir) || "your Fightcade\\emulator\\fbneo folder";
-    targetEl.textContent = fbDir;
-  }
-}
-
-function dismissGrouflonBanner() {
-  try { localStorage.setItem("fc_dismiss_grouflon_banner", "1"); } catch (_) {}
-  const banner = document.getElementById("grouflonBanner");
-  if (banner) banner.classList.add("hidden");
-}
-
-function copyGrouflonInstallDir() {
-  const caps = state.capabilities || {};
-  const fbDir = (caps.environment && caps.environment.fbneo_dir) || "";
-  if (!fbDir) {
-    toast("Fightcade FBNeo folder not detected yet.");
-    return;
-  }
-  copyText(fbDir, "Copied Fightcade FBNeo folder path");
-}
-
 async function loadCapabilities() {
   try {
     const caps = await api("/api/capabilities");
@@ -1376,7 +1346,6 @@ async function loadCapabilities() {
       statusWrap.classList.toggle("hidden", caps.mode === "hosted_web");
     }
     syncProCorpusGateUi();
-    syncGrouflonGuideUi();
     renderAuthControls();
   } catch (_) {}
 }
@@ -1607,7 +1576,7 @@ async function launchDrill(selectionId, extraOpts = {}, btnEl = null) {
       if (res.warning) {
         toast("Launched (note: " + res.warning + ")");
       } else {
-        toast("Launched Takeover in FBNeo (Select Retry · Alt+5 Sandbox · Alt+6/7/8 Speed)");
+        toast(res.player ? `Opened Replay Takeover (P${res.player})` : "Opened Replay Takeover");
       }
       return res;
     } catch (err) {
@@ -1635,10 +1604,7 @@ async function launchTakeoverPayload(payload, btnEl = null) {
       if (res.warning) {
         toast("Launched (note: " + res.warning + ")");
       } else {
-        const via = res.baked_ad_hoc
-          ? "Baked & launched instant Takeover"
-          : (res.method === "instant_savestate" ? "Launched instant Takeover" : "Launched stream-seek Takeover");
-        toast(`${via} (P${res.player} · ${res.speed || 1}x) — Select Retry · Alt+5 Sandbox`);
+        toast(`Opened Replay Takeover (P${res.player})`);
       }
       return res;
     } catch (err) {
@@ -1666,7 +1632,7 @@ function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = nu
   if (signInMode) {
     if (titleEl) titleEl.textContent = "▶ Practice in Replay Takeover";
     if (ctxEl) {
-      ctxEl.textContent = "Practice this exact moment inside FBNeo with 1-frame retry & slow-mo — sign in with Discord to set up the free Windows Companion.";
+      ctxEl.textContent = "Practice this exact moment inside FBNeo with 1-frame retry and slow-mo. Sign in with Discord to pair the free Windows Companion.";
     }
     if (subEl) {
       subEl.textContent = "Watching clips, overlays, and replies never requires an account. You'll return right back to this page after signing in.";
@@ -1687,10 +1653,10 @@ function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = nu
     if (ctxEl) {
       ctxEl.textContent = contextLabel
         ? `Practice "${contextLabel}" straight inside FBNeo using your own local Fightcade ROMs.`
-        : "Practice any shared clip straight inside FBNeo with instant 1-frame retry, slow-mo, and Sandbox Training.";
+        : "Practice any shared clip straight inside FBNeo with instant 1-frame retry and slow-mo.";
     }
     if (subEl) {
-      subEl.textContent = "Install or pair the free, open-source Windows Desktop Companion alongside Fightcade — it uses your own local ROMs, never modifies live netplay, and keeps full-match recordings on your PC.";
+      subEl.textContent = "Install or pair the free Windows Desktop Companion alongside Fightcade. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.";
     }
     if (dismissBtn) dismissBtn.textContent = "Keep Studying on Web";
     if (signInBtn) signInBtn.classList.add("hidden");
@@ -2104,7 +2070,10 @@ function copyActiveShareLink() {
   copyText(url, "Share link copied!");
 }
 
+const _toolDownloadBusy = Object.create(null);
+
 async function installExternalToolFromUi(action, btnEl = null) {
+  if (_toolDownloadBusy[action]) return;
   const isFfmpeg = action === "install_ffmpeg";
   const label = isFfmpeg ? "FFmpeg" : "Fast Capture Engine";
   const origHtml = btnEl ? btnEl.innerHTML : "";
@@ -2113,6 +2082,7 @@ async function installExternalToolFromUi(action, btnEl = null) {
     btnEl.disabled = true;
     btnEl.innerHTML = `<span class="btn-spin"></span> Downloading ${esc(label)}...`;
   }
+  _toolDownloadBusy[action] = true;
   try {
     await api("/api/onboarding", {
       method: "POST",
@@ -2137,6 +2107,8 @@ async function installExternalToolFromUi(action, btnEl = null) {
       btnEl.innerHTML = origHtml;
     }
     toast(`Could not download ${label}: ${err.message}`);
+  } finally {
+    delete _toolDownloadBusy[action];
   }
 }
 

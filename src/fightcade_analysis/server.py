@@ -98,6 +98,7 @@ from fightcade_analysis.select_queue import (
     update_queue_item_status,
 )
 from fightcade_analysis.asset_installer import (
+    ToolDownloadInProgressError,
     get_onboarding_status,
     install_fast_fbneo,
     install_ffmpeg_latest,
@@ -348,6 +349,7 @@ def compute_capabilities(
         pro_corpus_enabled = bool(opt_in and pro_sets > 0)
 
     env_info = inspect_environment(data_root, fbneo_exe=fbneo_exe)
+    env_info["uri_scheme_registered"] = is_uri_scheme_registered()
     has_grouflon = bool(env_info.get("has_grouflon", False))
     disk_cache = get_mobile_replays_disk_usage(data_root)
     w_status = watcher.status() if watcher is not None else {}
@@ -360,7 +362,7 @@ def compute_capabilities(
         "can_takeover": can_takeover,
         "interactive_desktop": bool(is_interactive),
         "can_render": can_render,
-        "can_generate_overlays": bool(can_render and has_grouflon),
+        "can_generate_overlays": bool(can_render),
         "has_grouflon": has_grouflon,
         "grouflon_dir": env_info.get("grouflon_dir"),
         "watcher_active": bool(w_status.get("enabled", w_status.get("running", False))),
@@ -1303,6 +1305,9 @@ def make_handler(
                     except PermissionError as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                         return
+                    except ToolDownloadInProgressError as exc:
+                        self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
+                        return
                     except Exception as exc:  # noqa: BLE001
                         self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
                         return
@@ -1314,6 +1319,9 @@ def make_handler(
                         res = install_ffmpeg_latest(data_root, consent=consent)
                     except PermissionError as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                        return
+                    except ToolDownloadInProgressError as exc:
+                        self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
                         return
                     except Exception as exc:  # noqa: BLE001
                         self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})

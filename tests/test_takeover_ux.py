@@ -239,3 +239,21 @@ def test_lua_takeover_and_bridge_structural_invariants() -> None:
     assert 'name = "Notes"' in bridge_lua
     assert "No note attached to this drill." in bridge_lua
     assert "_notes_scroll" in bridge_lua
+
+    # Standalone Native Lua Start Menu (works without Grouflon)
+    assert "load_native_settings" in takeover_lua
+    assert "save_native_settings" in takeover_lua
+    assert "draw_native_menu" in takeover_lua
+    assert "build_native_menu_items" in takeover_lua
+    assert "apply_native_menu_item" in takeover_lua
+    assert "Save Attempt to Lab" in takeover_lua
+    assert "Save Prior Attempt" in takeover_lua
+    assert "P2 Start" in takeover_lua
+    assert "Start: Menu" in takeover_lua
+    # Lua 5.1 safety & zero em dashes in executable/HUD strings
+    code_lines = [ln for ln in takeover_lua.splitlines() if not ln.lstrip().startswith("--")]
+    code_only = "\n".join(code_lines)
+    assert "\u2014" not in code_only
+    assert " // " not in code_only
+    assert " << " not in code_only
+    assert " >> " not in code_only

@@ -168,6 +168,9 @@ function syncTopNav() {
   const vr = document.getElementById("viewReport");
   if (vr) vr.classList.toggle("hidden", !inReport);
   document.getElementById("viewStudio").classList.toggle("hidden", !inStudio);
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle("in-studio", inStudio);
+  }
   const vs = document.getElementById("viewShared");
   if (vs) vs.classList.toggle("hidden", !inShared);
 

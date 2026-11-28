@@ -99,26 +99,31 @@ function renderHomeWorkbench() {
     const env = (state.capabilities && state.capabilities.environment) || {};
     const checkBadge = (ok, label) =>
       `<span class="pill ${ok ? "ready" : "unproc"}">${ok ? "✓" : "○"} ${esc(label)}</span>`;
-    const installFastBtn = (env.fbneo_found && !env.fast_fbneo_found)
+    const missingFast = env.fbneo_found && env.fast_fbneo_found === false;
+    const missingFfmpeg = env.ffmpeg_found === false;
+    const installFastBtn = missingFast
       ? `<button id="btnHomeInstallFastFbneo" type="button" class="sm primary" onclick="installExternalToolFromUi('install_fast_fbneo', this)">Download Fast Capture Engine</button>`
       : "";
-    const installFfmpegBtn = (env.ffmpeg_found === false)
+    const installFfmpegBtn = missingFfmpeg
       ? `<button id="btnHomeInstallFfmpeg" type="button" class="sm primary" onclick="installExternalToolFromUi('install_ffmpeg', this)">Download FFmpeg</button>`
+      : "";
+    const registerUriBtn = env.uri_scheme_registered === false
+      ? `<button class="sm" onclick="registerCompanionUriFromUi()">⚡ Register fightcadelab:// Links</button>`
       : "";
     const wizardChecks = `
         <div class="row" style="gap:6px; margin:8px 0 12px;">
           ${checkBadge(env.fbneo_found, "Fightcade FBNeo")}
           ${checkBadge(env.rom_found, "3S ROM")}
-          ${checkBadge(env.fast_fbneo_found, "Fast Capture Engine")}
-          ${checkBadge(env.ffmpeg_found, "FFmpeg")}
-          ${checkBadge(env.has_grouflon, "Grouflon (optional)")}
+          ${missingFast ? checkBadge(false, "Fast Capture Engine") : ""}
+          ${missingFfmpeg ? checkBadge(false, "FFmpeg") : ""}
         </div>
-        <div class="row" style="gap:8px; margin-bottom:12px;">
+        <div class="row" style="gap:8px; margin-bottom:6px;">
           ${installFastBtn}
           ${installFfmpegBtn}
-          <button class="sm" onclick="registerCompanionUriFromUi()">⚡ Register fightcadelab:// Links</button>
+          ${registerUriBtn}
           <button class="sm" onclick="pairLocalCompanionWithBrowser()">🔗 Pair with Browser</button>
         </div>
+        <div style="font-size:11.5px; color:var(--muted); margin-bottom:12px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
       `;
     heroHtml = `
       <div class="hero-card">

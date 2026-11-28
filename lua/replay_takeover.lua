@@ -515,11 +515,82 @@ end
 
 local bridge = nil
 
+local function load_native_settings()
+  if not TRAINING_SETTINGS or TRAINING_SETTINGS == "" then return end
+  local f = io.open(TRAINING_SETTINGS, "r")
+  if not f then return end
+  local loaded = {}
+  for line in f:lines() do
+    local k, v = string.match(line, "^([A-Za-z0-9_]+)%s*=%s*(.-)%s*$")
+    if k then loaded[k] = v end
+  end
+  f:close()
+  if SPEED_SCOPE_ENV == "" and loaded.speed_scope then
+    local n = tonumber(loaded.speed_scope)
+    if n == 1 or n == 2 then state.speed_scope = n end
+  end
+  if LOOP_DELAY_ENV == "" and loaded.loop_delay_sec then
+    state.loop_delay_sec = clamp_loop_delay(loaded.loop_delay_sec)
+  end
+  if START_PAUSED_ENV == "" and loaded.start_paused then
+    state.start_paused = (loaded.start_paused == "true" or loaded.start_paused == "1")
+  end
+end
+
+local function save_native_settings()
+  if not TRAINING_SETTINGS or TRAINING_SETTINGS == "" then return end
+  local kv = {}
+  local order = {}
+  local rf = io.open(TRAINING_SETTINGS, "r")
+  if rf then
+    for line in rf:lines() do
+      local k, v = string.match(line, "^([A-Za-z0-9_]+)%s*=%s*(.-)%s*$")
+      if k then
+        if kv[k] == nil then order[#order + 1] = k end
+        kv[k] = v
+      end
+    end
+    rf:close()
+  end
+  local updates = {
+    speed_scope = tostring(state.speed_scope),
+    start_paused = state.start_paused and "true" or "false",
+    loop_delay_sec = tostring(clamp_loop_delay(state.loop_delay_sec)),
+  }
+  for k, v in pairs(updates) do
+    if kv[k] == nil then order[#order + 1] = k end
+    kv[k] = v
+  end
+  table.sort(order)
+  local wf = io.open(TRAINING_SETTINGS, "w")
+  if not wf then return end
+  for i = 1, #order do
+    local k = order[i]
+    wf:write(k .. "=" .. tostring(kv[k]) .. "\n")
+  end
+  wf:flush()
+  wf:close()
+end
+
+local native_menu = {
+  open = false,
+  tab = 1, -- 1 = Menu, 2 = Notes
+  sel = 1,
+  notes_scroll = 0,
+  prev_keys = {},
+  hold_timers = {},
+  note_lines = wrap_text_lines(NOTE_TEXT, 70),
+}
+
+local function is_any_menu_open()
+  return (bridge and bridge.menu_open) or native_menu.open
+end
+
 local function desired_speed()
   if VERIFY_EXIT_GF > 0 then
     return SPEED_PRESETS[state.speed_idx] or 1.0
   end
-  if bridge and bridge.menu_open then
+  if is_any_menu_open() then
     return 1.0
   end
   if state.phase == "paused" or state.phase == "countdown" then
@@ -672,6 +743,10 @@ if GROUFLON_ENABLED then
   end
 end
 
+if bridge == nil then
+  load_native_settings()
+end
+
 if VERIFY_EXIT_GF > 0 then
   state.start_paused = false
   state.loop_delay_sec = 0
@@ -808,6 +883,337 @@ local function enter_countdown_or_run(live, from_unpause)
   return false
 end
 
+local function format_attempt_suffix(rep)
+  if not rep or not rep.frames or #rep.frames < MIN_REP_FRAMES then
+    return nil
+  end
+  local dur = #rep.frames / 60.0
+  local delta = rep_opp_hp_delta(rep)
+  local dmg_str = (delta < 0) and string.format(", %d HP", delta) or ""
+  local saved_str = rep.saved and " [Saved]" or ""
+  return string.format("%.1fs%s%s", dur, dmg_str, saved_str)
+end
+
+local function build_native_menu_items()
+  local items = {}
+  local cur_ok = state.current_rep and state.current_rep.frames and #state.current_rep.frames >= MIN_REP_FRAMES
+  local last_ok = state.last_rep and state.last_rep.frames and #state.last_rep.frames >= MIN_REP_FRAMES
+  local can_export = (EXPORT_DIR ~= "" and SAVESTATE_PATH ~= "")
+
+  local primary_rep = cur_ok and state.current_rep or (last_ok and state.last_rep or nil)
+  local primary_suffix = format_attempt_suffix(primary_rep)
+  local primary_val = ""
+  if not can_export then
+    primary_val = "Unavailable"
+  elseif primary_suffix then
+    primary_val = "(" .. primary_suffix .. ")"
+  else
+    primary_val = "(Play >= 0.25s)"
+  end
+  items[#items + 1] = {
+    id = "save_latest",
+    label = "Save Attempt to Lab",
+    value = primary_val,
+    kind = "action",
+    highlight = (can_export and primary_rep ~= nil),
+  }
+
+  if cur_ok and last_ok then
+    local prior_suffix = format_attempt_suffix(state.last_rep) or ""
+    items[#items + 1] = {
+      id = "save_prior",
+      label = "Save Prior Attempt",
+      value = "(" .. prior_suffix .. ")",
+      kind = "action",
+      highlight = can_export,
+    }
+  end
+
+  items[#items + 1] = {
+    id = "speed",
+    label = "Game Speed",
+    value = SPEED_SUPPORTED and (SPEED_LABELS[state.speed_idx] or "100%") or "100% (Fixed)",
+    kind = "cycle",
+  }
+  items[#items + 1] = {
+    id = "speed_scope",
+    label = "Slow-Mo Scope",
+    value = (state.speed_scope == 2) and "Takeover Only" or "Whole Drill",
+    kind = "cycle",
+  }
+  items[#items + 1] = {
+    id = "start_paused",
+    label = "Start Paused",
+    value = state.start_paused and "ON" or "OFF",
+    kind = "cycle",
+  }
+  items[#items + 1] = {
+    id = "loop_delay",
+    label = "Loop Countdown",
+    value = (state.loop_delay_sec == 0) and "0s (Instant)" or (tostring(state.loop_delay_sec) .. "s"),
+    kind = "cycle",
+  }
+  items[#items + 1] = {
+    id = "auto_loop",
+    label = "Auto-Loop",
+    value = state.auto_loop and "ON" or "OFF",
+    kind = "cycle",
+  }
+  items[#items + 1] = {
+    id = "control_side",
+    label = "Control Side",
+    value = "P" .. tostring(USER_PLAYER),
+    kind = "cycle",
+  }
+  items[#items + 1] = {
+    id = "notes",
+    label = "Notes",
+    value = (#native_menu.note_lines > 0) and "View Note >" or "Empty",
+    kind = "action",
+  }
+  items[#items + 1] = {
+    id = "resume",
+    label = "Resume",
+    value = "",
+    kind = "action",
+  }
+  items[#items + 1] = {
+    id = "exit",
+    label = "Exit Takeover",
+    value = "",
+    kind = "action",
+  }
+  return items
+end
+
+local function close_native_menu()
+  native_menu.open = false
+  if state.phase == "running" then
+    memory.writebyte(FREEZE_GAME_ADDR, 0x00)
+  end
+  sync_emu_speed()
+end
+
+local function toggle_native_menu()
+  if native_menu.open then
+    close_native_menu()
+  else
+    native_menu.open = true
+    native_menu.tab = 1
+    native_menu.sel = 1
+    native_menu.notes_scroll = 0
+    native_menu.prev_keys = {
+      up = true, down = true, left = true, right = true,
+      lp = true, mp = true, lk = true,
+    }
+    native_menu.hold_timers = {}
+    memory.writebyte(FREEZE_GAME_ADDR, 0xFF)
+    sync_emu_speed()
+  end
+end
+
+local function native_menu_pressed(live, name, key, allow_repeat)
+  local down = (live[key] == true)
+  local was = (native_menu.prev_keys[name] == true)
+  native_menu.prev_keys[name] = down
+  if not down then
+    native_menu.hold_timers[name] = 0
+    return false
+  end
+  if not was then
+    native_menu.hold_timers[name] = 0
+    return true
+  end
+  if allow_repeat then
+    local t = (native_menu.hold_timers[name] or 0) + 1
+    native_menu.hold_timers[name] = t
+    if t >= 16 and ((t - 16) % 5 == 0) then
+      return true
+    end
+  end
+  return false
+end
+
+local function apply_native_menu_item(item, delta)
+  if not item then return end
+  local id = item.id
+  if id == "save_latest" then
+    save_rep_to_disk("latest")
+    close_native_menu()
+  elseif id == "save_prior" then
+    save_rep_to_disk("last")
+    close_native_menu()
+  elseif id == "speed" then
+    local step = (delta ~= 0) and delta or 1
+    local nxt = state.speed_idx + step
+    if nxt < 1 then nxt = #SPEED_PRESETS end
+    if nxt > #SPEED_PRESETS then nxt = 1 end
+    set_speed_idx(nxt, false)
+  elseif id == "speed_scope" then
+    state.speed_scope = (state.speed_scope == 1) and 2 or 1
+    save_native_settings()
+    sync_emu_speed()
+  elseif id == "start_paused" then
+    state.start_paused = not state.start_paused
+    save_native_settings()
+  elseif id == "loop_delay" then
+    local step = (delta ~= 0) and delta or 1
+    local nxt = state.loop_delay_sec + step
+    if nxt < 0 then nxt = 10 end
+    if nxt > 10 then nxt = 0 end
+    state.loop_delay_sec = clamp_loop_delay(nxt)
+    if state.phase == "countdown" then
+      state.countdown_total_frames = state.loop_delay_sec * FPS
+      state.countdown_frames = state.countdown_total_frames
+    end
+    save_native_settings()
+  elseif id == "auto_loop" then
+    state.auto_loop = not state.auto_loop
+  elseif id == "control_side" then
+    USER_PLAYER = (USER_PLAYER == 1) and 2 or 1
+    state.reload_pending = true
+  elseif id == "notes" then
+    native_menu.tab = 2
+    native_menu.notes_scroll = 0
+  elseif id == "resume" then
+    close_native_menu()
+  elseif id == "exit" then
+    os.exit(0)
+  end
+end
+
+local function update_native_menu(live)
+  memory.writebyte(FREEZE_GAME_ADDR, 0xFF)
+  local up = native_menu_pressed(live, "up", "P1 Up", true)
+  local down = native_menu_pressed(live, "down", "P1 Down", true)
+  local left = native_menu_pressed(live, "left", "P1 Left", true)
+  local right = native_menu_pressed(live, "right", "P1 Right", true)
+  local lp = native_menu_pressed(live, "lp", "P1 Weak Punch", false)
+  local mp = native_menu_pressed(live, "mp", "P1 Medium Punch", false)
+  local lk = native_menu_pressed(live, "lk", "P1 Weak Kick", false)
+
+  if lk then
+    close_native_menu()
+    return
+  end
+
+  if mp then
+    native_menu.tab = (native_menu.tab == 1) and 2 or 1
+    return
+  end
+
+  if native_menu.tab == 2 then
+    local vis = 12
+    local max_scroll = math.max(0, #native_menu.note_lines - vis)
+    if up then
+      native_menu.notes_scroll = math.max(0, native_menu.notes_scroll - 1)
+    elseif down then
+      native_menu.notes_scroll = math.min(max_scroll, native_menu.notes_scroll + 1)
+    elseif left or right or lp then
+      native_menu.tab = 1
+    end
+    return
+  end
+
+  local items = build_native_menu_items()
+  if native_menu.sel > #items then native_menu.sel = #items end
+  if native_menu.sel < 1 then native_menu.sel = 1 end
+
+  if up then
+    native_menu.sel = (native_menu.sel <= 1) and #items or (native_menu.sel - 1)
+  elseif down then
+    native_menu.sel = (native_menu.sel >= #items) and 1 or (native_menu.sel + 1)
+  else
+    local cur = items[native_menu.sel]
+    if cur and cur.kind == "cycle" then
+      if left then
+        apply_native_menu_item(cur, -1)
+      elseif right or lp then
+        apply_native_menu_item(cur, 1)
+      end
+    else
+      if left or right then
+        native_menu.tab = (native_menu.tab == 1) and 2 or 1
+      elseif lp then
+        apply_native_menu_item(cur, 0)
+      end
+    end
+  end
+end
+
+local function draw_native_menu()
+  if not native_menu.open then return end
+  local left_x = 34
+  local right_x = 350
+  local top_y = 18
+  local bot_y = 198
+
+  gui.box(left_x, top_y, right_x, bot_y, 0x0B1220EE, 0x38BDF8EE)
+  gui.text(left_x + 10, top_y + 6, "FIGHTCADE LAB TAKEOVER", 0x38BDF8FF, 0x090D16FF)
+
+  -- Tab pills: Menu | Notes
+  local t1_col = (native_menu.tab == 1) and 0xF8FAFCFF or 0x94A3B8FF
+  local t2_col = (native_menu.tab == 2) and 0xF8FAFCFF or 0x94A3B8FF
+  if native_menu.tab == 1 then
+    gui.box(right_x - 86, top_y + 4, right_x - 48, top_y + 15, 0x1E3A5FEE, 0x38BDF8FF)
+  else
+    gui.box(right_x - 44, top_y + 4, right_x - 8, top_y + 15, 0x1E3A5FEE, 0x38BDF8FF)
+  end
+  gui.text(right_x - 80, top_y + 6, "Menu", t1_col, 0x090D16FF)
+  gui.text(right_x - 39, top_y + 6, "Notes", t2_col, 0x090D16FF)
+  gui.line(left_x + 8, top_y + 18, right_x - 8, top_y + 18, 0x334155CC)
+
+  if native_menu.tab == 2 then
+    local lines = native_menu.note_lines
+    local body_y = top_y + 24
+    if #lines == 0 then
+      gui.text(left_x + 12, body_y + 6, "No note attached to this drill.", 0x94A3B8FF, 0x090D16FF)
+    else
+      local vis = 12
+      local first = native_menu.notes_scroll + 1
+      local last = math.min(#lines, first + vis - 1)
+      for i = first, last do
+        local ln = lines[i]
+        if ln ~= "" then
+          gui.text(left_x + 12, body_y + (i - first) * 11, ln, 0xE2E8F0FF, 0x090D16FF)
+        end
+      end
+      if #lines > vis then
+        local scroll_txt = string.format("Lines %d-%d of %d (Up/Down to scroll)", first, last, #lines)
+        gui.text(left_x + 12, bot_y - 24, scroll_txt, 0x94A3B8FF, 0x090D16FF)
+      end
+    end
+    gui.line(left_x + 8, bot_y - 14, right_x - 8, bot_y - 14, 0x334155CC)
+    gui.text(left_x + 10, bot_y - 10, "Up/Dn: Scroll | L/R/LP: Menu | LK/Start: Close", 0x94A3B8FF, 0x090D16FF)
+    return
+  end
+
+  local items = build_native_menu_items()
+  if native_menu.sel > #items then native_menu.sel = #items end
+  local row_h = 12
+  local start_y = top_y + 22
+  for i = 1, #items do
+    local it = items[i]
+    local y = start_y + (i - 1) * row_h
+    local is_sel = (i == native_menu.sel)
+    if is_sel then
+      gui.box(left_x + 7, y - 1, right_x - 7, y + 10, 0x1E3A5FEE, 0x38BDF8AA)
+    end
+    local lbl_col = is_sel and 0xF8FAFCFF or (it.highlight and 0x38BDF8FF or 0xCBD5E1FF)
+    local prefix = is_sel and "> " or "  "
+    gui.text(left_x + 10, y + 1, prefix .. it.label, lbl_col, 0x090D16FF)
+    if it.value and it.value ~= "" then
+      local val_txt = (it.kind == "cycle") and ("< " .. it.value .. " >") or it.value
+      local val_col = is_sel and 0x4ADE80FF or 0x94A3B8FF
+      local vx = right_x - 10 - (#val_txt * 4)
+      gui.text(vx, y + 1, val_txt, val_col, 0x090D16FF)
+    end
+  end
+
+  gui.line(left_x + 8, bot_y - 14, right_x - 8, bot_y - 14, 0x334155CC)
+  gui.text(left_x + 10, bot_y - 10, "Up/Dn: Move | L/R: Change | LP: Select | LK/Start: Close", 0x94A3B8FF, 0x090D16FF)
+end
+
 local function on_before()
   local live = joypad.get()
 
@@ -824,11 +1230,15 @@ local function on_before()
     end
   end
 
-  -- Start button toggles Grouflon Display / Dummy / Rules / Notes menu (interactive runs only)
-  local start_down = (live["P1 Start"] == true)
-  if bridge and VERIFY_EXIT_GF == 0 then
+  -- Start button toggles Takeover Start Menu (native menu works even without Grouflon!)
+  local start_down = (live["P1 Start"] == true) or (live["P2 Start"] == true)
+  if VERIFY_EXIT_GF == 0 then
     if start_down and not state.prev_start_down then
-      bridge.toggle_menu()
+      if bridge then
+        bridge.toggle_menu()
+      else
+        toggle_native_menu()
+      end
     end
   end
   state.prev_start_down = start_down
@@ -838,6 +1248,13 @@ local function on_before()
     state.menu_was_open = true
     sync_emu_speed()
     bridge.update_menu(live)
+    joypad.set(make_empty_table())
+    return
+  end
+  if native_menu.open then
+    state.menu_was_open = true
+    sync_emu_speed()
+    update_native_menu(live)
     joypad.set(make_empty_table())
     return
   end
@@ -1051,7 +1468,7 @@ local function on_after()
   tick_export_toast()
 
   local is_frozen = (not state.sandbox_mode) and (state.phase == "paused" or state.phase == "countdown")
-  if (not is_frozen) and (not (bridge and bridge.menu_open)) and state.phase == "running" and state.current_rep and (not state.current_rep.sealed) and #state.current_rep.frames > 0 then
+  if (not is_frozen) and (not is_any_menu_open()) and state.phase == "running" and state.current_rep and (not state.current_rep.sealed) and #state.current_rep.frames > 0 then
     state.current_rep.end_p1_hp = read_clamped_hp(P1_BASE)
     state.current_rep.end_p2_hp = read_clamped_hp(P2_BASE)
   end
@@ -1094,7 +1511,7 @@ local function build_modal_note_lines()
   for i = 1, MODAL_NOTE_MAX_LINES - 1 do
     out[i] = MODAL_NOTE_WRAPPED[i]
   end
-  local suffix = bridge and "... (Full note in Start > Notes)" or "..."
+  local suffix = "... (Full note in Start > Notes)"
   local last_src = MODAL_NOTE_WRAPPED[MODAL_NOTE_MAX_LINES] or ""
   local budget = MODAL_NOTE_MAX_CHARS - #suffix
   if last_src ~= "" and budget >= 8 then
@@ -1119,7 +1536,7 @@ local function build_modal_note_lines()
 end
 
 local function draw_pause_or_countdown_overlay()
-  if state.sandbox_mode or VERIFY_EXIT_GF > 0 or (bridge and bridge.menu_open) then
+  if state.sandbox_mode or VERIFY_EXIT_GF > 0 or is_any_menu_open() then
     return
   end
 
@@ -1131,9 +1548,7 @@ local function draw_pause_or_countdown_overlay()
     local sub = (total > 0)
       and string.format("Countdown: %.2fs", total)
       or "Instant Start"
-    if bridge ~= nil then
-      sub = sub .. "  |  Start: Menu"
-    end
+    sub = sub .. "  |  Start: Menu"
 
     local note_lines = build_modal_note_lines()
     local header_w = math.max(#title, #sub) * 4
@@ -1210,27 +1625,29 @@ local function on_gui()
   end
 
   draw_pause_or_countdown_overlay()
+  draw_native_menu()
 
-  -- Compact status footer at bottom-center (clear of Grouflon's top HP/controllers/gauges!)
+  -- Compact status footer at bottom-center (clear of top HP/controllers/gauges!)
   local footer_y = 204
   local spd_lbl = SPEED_LABELS[state.speed_idx] or "100%"
   local spd_tag = ""
   if state.speed_idx ~= DEFAULT_SPEED_IDX then
     spd_tag = (state.speed_scope == 2) and (" [" .. spd_lbl .. " TO]") or (" [" .. spd_lbl .. "]")
   end
+  local sandbox_hint = bridge and " | Alt+5 Sandbox" or ""
 
   if state.sandbox_mode then
     gui.text(4, footer_y, string.format("SANDBOX (P%d)%s | Start Menu | Select Reset | Alt+6/7 Spd", USER_PLAYER, spd_tag), "cyan", "black")
   elseif loaded_count == 0 then
-    gui.text(4, footer_y, "WARNING: No .inputs loaded" .. spd_tag .. " | Alt+5 Sandbox | Start Menu", "red", "black")
+    gui.text(4, footer_y, "WARNING: No .inputs loaded" .. spd_tag .. sandbox_hint .. " | Start Menu", "red", "black")
   elseif state.phase == "paused" then
-    gui.text(4, footer_y, string.format("PAUSED (P%d)%s | Any Button Start | Start Menu | Alt+5 Sandbox", USER_PLAYER, spd_tag), "cyan", "black")
+    gui.text(4, footer_y, string.format("PAUSED (P%d)%s | Any Button Start | Start Menu%s", USER_PLAYER, spd_tag, sandbox_hint), "cyan", "black")
   elseif state.phase == "countdown" then
     local secs = math.max(0, state.countdown_frames / FPS)
     gui.text(4, footer_y, string.format("STARTING IN %.2fs (P%d)%s | Select Reset | Start Menu", secs, USER_PLAYER, spd_tag), "yellow", "black")
   elseif state.watch_only then
     local loop_txt = state.auto_loop and "Loop:ON" or "Loop:OFF"
-    gui.text(4, footer_y, "WATCH" .. spd_tag .. " | Select Retry | Alt+2 Takeover | Alt+3 " .. loop_txt .. " | Alt+6/7 Spd", "cyan", "black")
+    gui.text(4, footer_y, "WATCH" .. spd_tag .. " | Select Retry | Alt+2 Takeover | Alt+3 " .. loop_txt .. " | Start Menu", "cyan", "black")
   elseif not state.taken_over then
     local rem = math.max(0, (TAKEOVER_GF - state.last_gf) / 60.0)
     gui.text(4, footer_y, string.format("SETUP P%d in %.1fs%s | Select Retry | Alt+6/7 Spd | Start Menu", USER_PLAYER, rem, spd_tag), "yellow", "black")
@@ -1239,7 +1656,7 @@ local function on_gui()
     gui.text(4, footer_y, string.format("TAKEOVER P%d (%s)%s | Select Retry | Alt+6/7 Spd | Start Menu", USER_PLAYER, opp_s, spd_tag), "green", "black")
   end
 
-  if state.speed_idx ~= DEFAULT_SPEED_IDX and not (bridge and bridge.menu_open) then
+  if state.speed_idx ~= DEFAULT_SPEED_IDX and not is_any_menu_open() then
     local active_pct = math.floor((state.applied_speed * 100.0) + 0.5)
     local badge = string.format("SPD %d%%", active_pct)
     if state.speed_scope == 2 and math.abs(state.applied_speed - 1.0) < 0.01 then

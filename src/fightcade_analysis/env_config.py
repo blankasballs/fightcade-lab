@@ -47,7 +47,10 @@ DEFAULT_DISK_CACHE_CAP_GB: float = 5.0
 
 
 def resolve_local_ffmpeg(data_dir: Path = DEFAULT_DATA_DIR) -> Path | None:
-    """Locate `ffmpeg.exe` in local Companion tools dir, `PATH`, or optional `imageio-ffmpeg`."""
+    """Locate `ffmpeg.exe` in bundled app tools dir, local data tools dir, `PATH`, or optional `imageio-ffmpeg`."""
+    bundled_bin = resolve_app_root() / "tools" / "ffmpeg.exe"
+    if bundled_bin.is_file():
+        return bundled_bin.resolve()
     local_bin = data_dir.resolve() / "tools" / "ffmpeg.exe"
     if local_bin.is_file():
         return local_bin
@@ -336,10 +339,13 @@ def resolve_default_fast_fbneo_exe(
     stock_exe: Path | None = None,
     data_dir: Path = DEFAULT_DATA_DIR,
 ) -> Path:
-    """Return discovered `fcadefbneo_fast.exe` path."""
+    """Return discovered `fcadefbneo_fast.exe` path (env override -> bundled `{app}/bin/` -> Fightcade dir)."""
     env_fast = (os.environ.get("FC_FAST_FBNEO_EXE") or "").strip()
     if env_fast:
         return Path(env_fast)
+    bundled_fast = resolve_app_root() / "bin" / "fcadefbneo_fast.exe"
+    if bundled_fast.is_file():
+        return bundled_fast.resolve()
     if stock_exe is not None:
         cand = stock_exe.parent / "fcadefbneo_fast.exe"
         if cand.is_file():
@@ -506,6 +512,7 @@ def ensure_fbneo_config_inheritance(
         "inherited_app_ini": False,
         "inherited_game_ini": False,
         "same_dir": False,
+        "synced_dlls": [],
     }
     if src_dir is None or not src_dir.is_dir():
         return result
@@ -546,6 +553,26 @@ def ensure_fbneo_config_inheritance(
                 shutil.copytree(src_presets, dst_presets, dirs_exist_ok=True)
             except OSError:
                 pass
+        # Sync runtime DLLs (ggponet.dll, lua51.dll, gd/png/zlib deps) required by fcadefbneo_fast.exe
+        # when launched privately from `{app}/bin/`, without touching the user's Fightcade install.
+        try:
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            for dll_src in sorted(src_dir.glob("*.dll")):
+                if not dll_src.is_file():
+                    continue
+                dll_dst = dst_dir / dll_src.name
+                need_dll = (not dll_dst.is_file()) or (
+                    dll_src.stat().st_size != dll_dst.stat().st_size
+                    or dll_src.stat().st_mtime > dll_dst.stat().st_mtime
+                )
+                if need_dll:
+                    try:
+                        shutil.copy2(dll_src, dll_dst)
+                        result["synced_dlls"].append(dll_src.name)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
     return result
 
@@ -696,13 +723,18 @@ def inspect_environment(
     ctrl_ini = (fb_dir / "config" / "games" / f"{game_id}.ini") if fb_dir is not None else None
     g_dir = discover_grouflon_dir(stock_exe, data_dir=data_dir)
     ffmpeg_path = resolve_local_ffmpeg(data_dir=data_dir)
+    fbneo_dir_has_exe = bool(
+        stock_exe.is_file()
+        or (fb_dir is not None and ((fb_dir / "fcadefbneo.exe").is_file() or (fb_dir / "fcadefbneo_fast.exe").is_file()))
+    )
 
     return {
         "fightcade_dir": str(fc_dir) if fc_dir else None,
         "fbneo_dir": str(fb_dir) if fb_dir else None,
-        "fbneo_found": bool(stock_exe.is_file() or fast_exe.is_file()),
+        "fbneo_found": fbneo_dir_has_exe,
         "stock_fbneo_found": bool(stock_exe.is_file()),
         "fast_fbneo_found": bool(fast_exe.is_file()),
+        "fast_fbneo_path": str(fast_exe) if fast_exe.is_file() else None,
         "ffmpeg_found": ffmpeg_path is not None,
         "ffmpeg_path": str(ffmpeg_path) if ffmpeg_path else None,
         "rom_found": rom_file is not None,

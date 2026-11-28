@@ -689,15 +689,11 @@ async function loadRoundOverlay(r) {
   const stTxt = document.getElementById("ovStatusText");
 
   if (!r || !r.overlay_url) {
-    const hasGrouflon = state.capabilities.has_grouflon !== false;
-    const canGen = state.activeManifest && state.activeManifest.can_generate_overlays && state.capabilities.can_generate_overlays && hasGrouflon;
+    const canGen = state.activeManifest && state.activeManifest.can_generate_overlays && state.capabilities.can_generate_overlays;
     if (genBtn) genBtn.classList.toggle("hidden", !canGen);
     if (stTxt) {
-      stTxt.textContent = canGen
-        ? ""
-        : (isHostedMode() ? "No overlay data" : (!hasGrouflon ? "Hitboxes require Grouflon (optional)" : "No overlay data"));
+      stTxt.textContent = canGen ? "" : "No overlay data";
     }
-    syncGrouflonGuideUi();
     return;
   }
   if (genBtn) genBtn.classList.add("hidden");

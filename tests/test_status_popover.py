@@ -185,9 +185,13 @@ def test_local_healthy_idle_popover_and_disclosures():
     assert "▾ Setup &amp; Diagnostics" in res["withDiagOpen"]
     assert "Fast Engine ✓" in res["withDiagOpen"]
     assert "Detected ✓" in res["withDiagOpen"]
-    assert "Ready ✓" in res["withDiagOpen"]
+    assert "Grouflon Hitboxes" not in res["withDiagOpen"]
     assert "Scan Latest Match" in res["withDiagOpen"]
     assert "popScanUser" not in res["withDiagOpen"]
+    assert "Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow." in idle
+    assert "Your browser may ask permission" not in res["idleConnected"]
+    for html_chunk in (idle, res["idleConnected"], res["withStorageOpen"], res["withDiagOpen"]):
+        assert "—" not in html_chunk
 
 
 def test_local_setup_missing_warning_and_activity_labels():

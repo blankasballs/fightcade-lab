@@ -300,6 +300,7 @@ const out = vm.runInContext(`(function() {{
       fast_fbneo_found: false,
       ffmpeg_found: false,
       has_grouflon: false,
+      uri_scheme_registered: false,
     }},
     disk_cache: {{ total_gb: 0, cap_gb: 5, match_count: 0, protected_count: 0 }},
   }};
@@ -316,6 +317,7 @@ const out = vm.runInContext(`(function() {{
 
   state.capabilities.environment.fast_fbneo_found = true;
   state.capabilities.environment.ffmpeg_found = true;
+  state.capabilities.environment.uri_scheme_registered = true;
   renderHomeWorkbench();
   const homeReady = document.getElementById("homeContent").innerHTML;
   const popReady = buildStatusPopoverHtml();
@@ -332,12 +334,188 @@ process.stdout.write(JSON.stringify(out));
     assert "Download Fast Capture Engine" in res["homeMissing"]
     assert "Download FFmpeg" in res["homeMissing"]
     assert "FFmpeg" in res["homeMissing"]
-    assert "Grouflon (optional)" in res["homeMissing"]
+    assert "Register fightcadelab:// Links" in res["homeMissing"]
+    assert "Grouflon (optional)" not in res["homeMissing"]
+    assert "Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow." in res["homeMissing"]
     assert "Download Fast Capture Engine" in res["popMissing"]
     assert "Download FFmpeg" in res["popMissing"]
     assert "FFmpeg not installed" in res["popMissing"]
+    assert "Register fightcadelab:// Links" in res["popMissing"]
 
     assert "Download Fast Capture Engine" not in res["homeReady"]
     assert "Download FFmpeg" not in res["homeReady"]
+    assert "Fast Capture Engine" not in res["homeReady"]
+    assert "FFmpeg" not in res["homeReady"]
+    assert "Register fightcadelab:// Links" not in res["homeReady"]
     assert "Download Fast Capture Engine" not in res["popReady"]
     assert "Download FFmpeg" not in res["popReady"]
+    assert "Register fightcadelab:// Links" not in res["popReady"]
+
+
+def test_bundled_tools_resolution_dll_sync_and_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fightcade_analysis.env_config import (
+        ensure_fbneo_config_inheritance,
+        resolve_default_fast_fbneo_exe,
+    )
+
+    fake_app_dir = tmp_path / "app"
+    (fake_app_dir / "bin").mkdir(parents=True)
+    (fake_app_dir / "tools").mkdir(parents=True)
+    bundled_fast = fake_app_dir / "bin" / "fcadefbneo_fast.exe"
+    bundled_ffmpeg = fake_app_dir / "tools" / "ffmpeg.exe"
+    bundled_fast.write_bytes(b"MZ_BUNDLED_FAST")
+    (fake_app_dir / "bin" / "fcadefbneo_fast_license.txt").write_text("FBNeo License\n", encoding="utf-8")
+    bundled_ffmpeg.write_bytes(b"MZ_BUNDLED_FFMPEG")
+    (fake_app_dir / "tools" / "FFMPEG_LICENSE.txt").write_text("GPL-3.0\n", encoding="utf-8")
+
+    monkeypatch.setattr("fightcade_analysis.env_config.resolve_app_root", lambda: fake_app_dir)
+    monkeypatch.delenv("FC_FAST_FBNEO_EXE", raising=False)
+    monkeypatch.delenv("FC_FBNEO_EXE", raising=False)
+    monkeypatch.delenv("FC_FBNEO_DIR", raising=False)
+    monkeypatch.delenv("FC_ROMS_DIR", raising=False)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "empty_profile"))
+    monkeypatch.setattr("fightcade_analysis.env_config.discover_fbneo_dir", lambda **_kw: None)
+
+    assert resolve_local_ffmpeg(tmp_path / "data") == bundled_ffmpeg.resolve()
+    assert resolve_default_fast_fbneo_exe() == bundled_fast.resolve()
+
+    # Bundled fast engine alone does NOT falsely report Fightcade FBNeo as installed
+    env_no_fc = inspect_environment(data_dir=tmp_path / "data")
+    assert env_no_fc["fbneo_found"] is False
+    assert env_no_fc["fast_fbneo_found"] is True
+    assert env_no_fc["ffmpeg_found"] is True
+
+    # Config inheritance copies config + runtime DLLs from user's Fightcade dir into app/bin
+    fc_dir = tmp_path / "Fightcade" / "emulator" / "fbneo"
+    (fc_dir / "config" / "games").mkdir(parents=True)
+    (fc_dir / "fcadefbneo.exe").write_bytes(b"MZ_STOCK")
+    (fc_dir / "ggponet.dll").write_bytes(b"DLL_GGPO")
+    (fc_dir / "lua51.dll").write_bytes(b"DLL_LUA51")
+    (fc_dir / "config" / "fcadefbneo.ini").write_text("nVidSelect 0\n", encoding="utf-8")
+    (fc_dir / "config" / "games" / "sfiii3nr1.ini").write_text("input P1\n", encoding="utf-8")
+
+    sync_res = ensure_fbneo_config_inheritance(bundled_fast, stock_fbneo_dir=fc_dir)
+    assert sync_res["inherited_app_ini"] is True
+    assert sync_res["inherited_game_ini"] is True
+    assert (fake_app_dir / "bin" / "ggponet.dll").read_bytes() == b"DLL_GGPO"
+    assert (fake_app_dir / "bin" / "lua51.dll").read_bytes() == b"DLL_LUA51"
+    assert (fake_app_dir / "bin" / "config" / "fcadefbneo_fast.ini").is_file()
+    assert (fake_app_dir / "bin" / "config" / "games" / "sfiii3nr1.ini").is_file()
+    assert "ggponet.dll" in sync_res["synced_dlls"]
+    # User's Fightcade folder was never modified
+    assert not (fc_dir / "fcadefbneo_fast.exe").exists()
+
+    # Packaging staging + clean verification allowlist
+    sys.path.insert(0, str(REPO_ROOT / "packaging"))
+    try:
+        import build_companion  # type: ignore[import-not-found]
+    finally:
+        sys.path.pop(0)
+
+    dist_dir = tmp_path / "dist_companion"
+    dist_dir.mkdir()
+    build_companion.stage_bundled_tools(dist_dir, fake_app_dir)
+    # Disallowed unless allow_bundled_tools=True
+    with pytest.raises(RuntimeError, match="fcadefbneo_fast.exe"):
+        build_companion.verify_clean_companion_dir(dist_dir, allow_bundled_tools=False)
+    # Allowed in exact bin/ + tools/ locations when allow_bundled_tools=True
+    build_companion.verify_clean_companion_dir(dist_dir, allow_bundled_tools=True)
+    # Stock fcadefbneo.exe or ROMs remain strictly blocked even when allow_bundled_tools=True
+    (dist_dir / "bin" / "fcadefbneo.exe").write_bytes(b"MZ_FORBIDDEN")
+    with pytest.raises(RuntimeError, match="fcadefbneo.exe"):
+        build_companion.verify_clean_companion_dir(dist_dir, allow_bundled_tools=True)
+
+
+def test_single_flight_download_lock_returns_409(tmp_path: Path) -> None:
+    from fightcade_analysis.asset_installer import _DOWNLOAD_LOCKS
+
+    srv = create_server(host="127.0.0.1", port=0, data_dir=tmp_path, auto_refresh_index=False, pro_corpus_enabled=False)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    lock = _DOWNLOAD_LOCKS["ffmpeg"]
+    acquired = lock.acquire(blocking=False)
+    assert acquired is True
+    try:
+        base = f"http://127.0.0.1:{port}"
+        r = requests.post(
+            f"{base}/api/onboarding",
+            json={"action": "install_ffmpeg", "consent": True},
+            headers={"Origin": base},
+            timeout=5,
+        )
+        assert r.status_code == 409
+        assert "already in progress" in r.json()["error"].lower()
+    finally:
+        lock.release()
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=3)
+
+
+def test_v011_ui_polish_overlay_gzip_studio_fit_and_calm_toast() -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not found in PATH")
+
+    # 1. Verify overlays.js _decodeOverlayPayload transparently decompresses gzipped bytes
+    driver = f"""
+const fs = require("fs");
+const vm = require("vm");
+const zlib = require("zlib");
+const overlaysSrc = fs.readFileSync({json.dumps(str(WEB_DIR / "js" / "overlays.js"))}, "utf8");
+const sandbox = {{
+  console,
+  Uint8Array,
+  Blob,
+  Response,
+  TextDecoder,
+  DecompressionStream,
+  JSON,
+  Map,
+  Math,
+  Number,
+  String,
+  Array,
+  Object,
+  state: {{}},
+}};
+vm.createContext(sandbox);
+vm.runInContext(overlaysSrc, sandbox);
+(async () => {{
+  const sample = {{ version: 1, frames: [{{ gf: 100, boxes: [[1, 10, 20, 30, 40]] }}] }};
+  const rawJson = Buffer.from(JSON.stringify(sample), "utf8");
+  const gzBuf = zlib.gzipSync(rawJson);
+
+  const decodedPlain = await sandbox._decodeOverlayPayload(new Response(rawJson));
+  const decodedGz = await sandbox._decodeOverlayPayload(new Response(gzBuf));
+  process.stdout.write(JSON.stringify({{ decodedPlain, decodedGz }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+    proc = subprocess.run([node_bin, "-e", driver], capture_output=True, text=True, encoding="utf-8", check=False, timeout=15)
+    assert proc.returncode == 0, f"Node overlay decode test failed:\n{proc.stderr}"
+    parsed = json.loads(proc.stdout)
+    assert parsed["decodedPlain"]["frames"][0]["gf"] == 100
+    assert parsed["decodedGz"]["frames"][0]["gf"] == 100
+
+    # 2. Verify Studio laptop fit CSS rules & body.in-studio toggle
+    css_txt = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+    app_js = (WEB_DIR / "js" / "app.js").read_text(encoding="utf-8")
+    assert "body.in-studio .topbar" in css_txt
+    assert "@media (min-width: 900px) and (max-height: 820px)" in css_txt
+    assert 'classList.toggle("in-studio"' in app_js
+
+    # 3. Verify shared.js removed reply Turnstile and binds seeked/timeupdate overlay redraw
+    shared_js = (WEB_DIR / "js" / "shared.js").read_text(encoding="utf-8")
+    assert "replyTurnstileBox" not in shared_js
+    assert 'mountTurnstileWidget("reply")' not in shared_js
+    assert "sv.onseeked" in shared_js
+    assert "sv.ontimeupdate" in shared_js
+
+    # 4. Verify calm Practice toast copy in state.js
+    state_js = (WEB_DIR / "js" / "state.js").read_text(encoding="utf-8")
+    assert "Opened Replay Takeover (P${res.player})" in state_js
+    assert "Select Retry" not in state_js
+    assert "Alt+5 Sandbox" not in state_js

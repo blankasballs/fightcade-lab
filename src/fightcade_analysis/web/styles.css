@@ -1121,6 +1121,9 @@ html[data-theme="light"] .arch-popover {
 /* ========================================================================= */
 /* 2-COLUMN DESKTOP REPLAY STUDIO                                            */
 /* ========================================================================= */
+body.in-studio .topbar {
+  position: static;
+}
 .studio-grid { display: grid; grid-template-columns: 1fr; gap: 14px; align-items: start; }
 .studio-left { min-width: 0; }
 @media (min-width: 900px) {
@@ -1132,6 +1135,10 @@ html[data-theme="light"] .arch-popover {
     position: sticky; top: 80px;
     max-height: calc(100vh - 92px);
     overflow-y: auto;
+  }
+  body.in-studio .studio-right {
+    top: 12px;
+    max-height: calc(100vh - 24px);
   }
 }
 
@@ -1186,9 +1193,48 @@ html[data-theme="light"] .arch-popover {
   .studio-left .video-stage {
     width: auto;
     max-width: 100%;
-    max-height: calc(100vh - 350px);
-    min-height: 280px;
+    max-height: clamp(240px, calc(100dvh - 305px), 620px);
     aspect-ratio: 4 / 3;
+    margin: 0 auto;
+  }
+}
+@media (min-width: 900px) and (max-height: 820px) {
+  body.in-studio .wrap {
+    padding-top: 8px;
+    padding-bottom: 12px;
+  }
+  .switcher-bar {
+    gap: 5px;
+    padding: 6px 10px;
+    margin-bottom: 7px;
+  }
+  .switcher-matchup-row {
+    padding-bottom: 5px;
+  }
+  .studio-left .video-stage {
+    max-height: clamp(240px, calc(100dvh - 275px), 520px);
+  }
+  .studio-video-bar {
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .transport-bar {
+    margin-top: 7px;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .step-btn {
+    padding: 5px 8px;
+  }
+  .timeline-box {
+    margin-top: 7px;
+    padding: 6px 8px;
+  }
+  .timeline-header {
+    margin-bottom: 4px;
+  }
+  #timelineCanvas {
+    height: 64px;
   }
 }
 .video-stage video {

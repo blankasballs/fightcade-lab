@@ -9,9 +9,6 @@ function stopSharedPlayback() {
     cancelAnimationFrame(state.sharedRaf);
     state.sharedRaf = null;
   }
-  if (typeof removeTurnstileWidget === "function") {
-    removeTurnstileWidget("reply");
-  }
   const sv = document.getElementById("sharedVideo");
   if (sv) {
     try { sv.pause(); sv.removeAttribute("src"); sv.load(); } catch (_) {}
@@ -164,6 +161,8 @@ function _mountSharedStageMedia(item, autoLoopSingle = true) {
     sv.play().catch(() => {});
     drawSharedOverlayFrame();
   }, { once: true });
+  sv.onseeked = () => drawSharedOverlayFrame();
+  sv.ontimeupdate = () => drawSharedOverlayFrame();
 
   sv.onended = () => {
     sv.currentTime = 0;
@@ -425,7 +424,6 @@ function renderSharedMomentView() {
           </label>
         </div>
         <textarea id="sharedReplyText" class="input compact-textarea" placeholder="Share counterplay, spacing cues, or option selects..."></textarea>
-        <div id="replyTurnstileBox" class="turnstile-box hidden"></div>
         <div class="row" style="justify-content:flex-end; margin-top:7px;">
           <button id="btnPostSharedReply" class="emerald sm" onclick="postSharedMomentReply()">Post Reply</button>
         </div>
@@ -479,9 +477,6 @@ function renderSharedMomentView() {
       </aside>
     </div>
   `;
-  if (typeof mountTurnstileWidget === "function") {
-    mountTurnstileWidget("reply", "replyTurnstileBox", "reply");
-  }
 }
 
 async function postSharedMomentReply() {
@@ -492,19 +487,10 @@ async function postSharedMomentReply() {
   if (!body) return toast("Write a coaching reply first");
   const pin = Boolean(document.getElementById("sharedReplyPinCheck")?.checked);
   const game_frame = pin ? sharedCurrentGf() : null;
-  const sitekey = typeof getTurnstileSiteKey === "function" ? getTurnstileSiteKey() : "";
-  const tsToken = typeof getTurnstileToken === "function" ? getTurnstileToken("reply") : "";
-  if (isHostedMode() && sitekey && !tsToken) {
-    toast("Please complete the human verification check first.");
-    return;
-  }
   const btn = document.getElementById("btnPostSharedReply");
   if (btn) btn.disabled = true;
   try {
     const payload = { body, game_frame };
-    if (tsToken) {
-      payload["cf-turnstile-response"] = tsToken;
-    }
     const res = await api(`/api/moments/${encodeURIComponent(m.share_token || m.id)}/replies`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -519,9 +505,6 @@ async function postSharedMomentReply() {
   } catch (err) {
     toast("Reply failed: " + err.message);
   } finally {
-    if (typeof resetTurnstileWidget === "function") {
-      resetTurnstileWidget("reply");
-    }
     if (btn) btn.disabled = false;
   }
 }

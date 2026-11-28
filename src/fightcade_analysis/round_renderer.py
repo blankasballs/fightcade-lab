@@ -827,11 +827,8 @@ def generate_replay_overlays(
 ) -> dict[str, Any]:
     """Fast no-reencode backfill: generate `rNN_overlay.json` sidecars for an already-rendered replay."""
     eff_exe, _ = resolve_capture_fbneo_exe(fbneo_exe)
-    if resolve_grouflon_dir(eff_exe) is None:
-        raise FileNotFoundError(
-            "Grouflon 3rd_training_lua-master not found — Hitbox overlay generation requires "
-            "3rd_training_lua-master installed in your Fightcade FBNeo folder."
-        )
+    if not eff_exe.exists():
+        raise FileNotFoundError(f"fcadefbneo executable not found at: {eff_exe}")
     data_root = data_dir.resolve()
     pq_path = find_parquet_for_quark(quark_id, data_dir=data_root)
     if pq_path is None or not pq_path.exists():

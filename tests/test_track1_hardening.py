@@ -246,12 +246,15 @@ def test_missing_grouflon_capabilities_and_overlay_guard(tmp_path: Path, monkeyp
 
     caps = compute_capabilities(tmp_path, fbneo_exe=fast_exe)
     assert caps["has_grouflon"] is False
-    assert caps["can_generate_overlays"] is False
+    # Overlays use standalone lua/sfiii3nr1_overlay.lua and work without Grouflon
+    assert caps["can_generate_overlays"] is True
     assert caps["can_takeover"] is True
     assert caps["can_render"] is True
 
-    with pytest.raises(FileNotFoundError, match="3rd_training_lua-master"):
+    # generate_replay_overlays proceeds past Grouflon check and only requires replay Parquet
+    with pytest.raises(FileNotFoundError) as exc_info:
         generate_replay_overlays("1795443936010-2584", data_dir=tmp_path, fbneo_exe=fast_exe)
+    assert "3rd_training_lua-master" not in str(exc_info.value)
 
 
 def test_pro_corpus_feature_gate_default_off_and_opt_in_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -603,9 +606,9 @@ def test_http_settings_endpoint_and_ui_hardening_markers(tmp_path: Path) -> None
         assert r_patch.status_code == 200
         assert r_patch.json()["disk_cache_cap_gb"] == 8.5
 
-        # Verify web UI assets expose Grouflon banner, lazy-bake loop summary, and Top-Rank roadmap gate
+        # Verify web UI assets omit obsolete Grouflon banner and preserve Studio / Top-Rank roadmap gate
         html_txt = requests.get(f"{base}/", timeout=5).text
-        assert "grouflonBanner" in html_txt
+        assert "grouflonBanner" not in html_txt
         assert "composerAutoLoopHint" not in html_txt
         assert "Create Takeover" not in html_txt
         assert "drillToggle" not in html_txt

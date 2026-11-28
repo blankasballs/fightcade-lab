@@ -215,7 +215,7 @@ function buildStatusPopoverHtml() {
       ? `<span class="pill ready">● Connected</span>`
       : `<span class="pill unproc">○ Offline</span>`;
     const summaryTxt = pairedOnline
-      ? "Paired with your local Windows Companion — Replay Takeover is ready."
+      ? "Paired with your local Windows Companion. Replay Takeover is ready."
       : "Install and pair the Windows Companion to launch 1-click Replay Takeover from shared clips.";
     const actionsHtml = !pairedOnline
       ? `
@@ -262,7 +262,7 @@ function buildStatusPopoverHtml() {
   } else if (phase === "in_match") {
     statusPillLabel = "In Match";
     statusPillCls = "busy";
-    summaryText = "Fightcade match in progress — ready to capture when the set ends.";
+    summaryText = "Fightcade match in progress. Ready to capture when the set ends.";
   } else if (activeJobs.length > 0 || phase === "scanning" || phase === "waiting_replay") {
     statusPillLabel = "Working";
     statusPillCls = "busy";
@@ -336,27 +336,32 @@ function buildStatusPopoverHtml() {
   const diagOpen = _popDiagnosticsOpen !== null ? _popDiagnosticsOpen : setupMissing;
   const fbneoText = env.fbneo_found ? (env.fast_fbneo_found ? "Fast Engine ✓" : "Stock FBNeo ✓") : "Not found";
   const romText = env.rom_found ? "Detected ✓" : "Check fcadefbneo.ini";
-  const hasFfmpegKey = "ffmpeg_found" in env;
-  const ffmpegText = env.ffmpeg_found ? "Ready ✓" : "Not installed";
-  const grouflonText = caps.has_grouflon ? "Ready ✓" : "Optional (not installed)";
-  const popInstallFastBtn = (env.fbneo_found && !env.fast_fbneo_found)
+  const showMissingFfmpeg = env.ffmpeg_found === false;
+  const popInstallFastBtn = (env.fbneo_found && env.fast_fbneo_found === false)
     ? `<button id="btnPopInstallFastFbneo" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); installExternalToolFromUi('install_fast_fbneo', this)">Download Fast Capture Engine</button>`
     : "";
-  const popInstallFfmpegBtn = (env.ffmpeg_found === false)
+  const popInstallFfmpegBtn = showMissingFfmpeg
     ? `<button id="btnPopInstallFfmpeg" type="button" class="sm primary" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); installExternalToolFromUi('install_ffmpeg', this)">Download FFmpeg</button>`
+    : "";
+  const popRegisterUriBtn = env.uri_scheme_registered === false
+    ? `<button id="btnPopRegisterUri" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); registerCompanionUriFromUi()">Register fightcadelab:// Links</button>`
     : "";
   const diagBodyHtml = diagOpen
     ? `
       <div class="pop-diag-body" onclick="event.stopPropagation()">
         <div class="env-row"><span>Fightcade FBNeo</span><span class="${env.fbneo_found ? "env-ok" : "env-warn"}">${esc(fbneoText)}</span></div>
         <div class="env-row"><span>3rd Strike ROM</span><span class="${env.rom_found ? "env-ok" : "env-warn"}">${esc(romText)}</span></div>
-        ${hasFfmpegKey ? `<div class="env-row"><span>FFmpeg</span><span class="${env.ffmpeg_found ? "env-ok" : "env-warn"}">${esc(ffmpegText)}</span></div>` : ""}
-        <div class="env-row"><span>Grouflon Hitboxes</span><span class="${caps.has_grouflon ? "env-ok" : "env-warn"}">${esc(grouflonText)}</span></div>
+        ${showMissingFfmpeg ? `<div class="env-row"><span>FFmpeg</span><span class="env-warn">Not installed</span></div>` : ""}
         ${popInstallFastBtn}
         ${popInstallFfmpegBtn}
+        ${popRegisterUriBtn}
         ${canRender ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Scan Latest Match</button>` : ""}
       </div>
     `
+    : "";
+
+  const cloudPermNoteHtml = !cloudConnected
+    ? `<div style="font-size:11px; color:var(--muted-dim); margin:2px 0 6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`
     : "";
 
   return `
@@ -372,6 +377,7 @@ function buildStatusPopoverHtml() {
         <span class="pop-kv-label">Cloud Sharing</span>
         ${cloudRightHtml}
       </div>
+      ${cloudPermNoteHtml}
       <div class="pop-kv-row">
         <span class="pop-kv-label">Mobile Replay Sync</span>
         ${byocRightHtml}

@@ -39,9 +39,40 @@ jobs:
         run: |
           pip uninstall -y imageio-ffmpeg pillow
 
-      - name: Build standalone Windows Companion (Nuitka, zero bundled FBNeo/FFmpeg)
+      - name: Build standalone Windows Companion (Nuitka)
         run: |
           python packaging/build_companion.py --output-dir dist/companion
+
+      - name: Fetch & SHA-256 verify private bundled tools (fcadefbneo_fast.exe + ffmpeg.exe)
+        shell: pwsh
+        run: |
+          python -c "
+          import shutil
+          from pathlib import Path
+          from fightcade_analysis.asset_installer import install_fast_fbneo, install_ffmpeg_latest
+          import sys
+          sys.path.insert(0, 'packaging')
+          import build_companion
+
+          dist = Path('dist/companion/_companion_main.dist').resolve()
+          bin_dir = dist / 'bin'
+          bin_dir.mkdir(parents=True, exist_ok=True)
+          fb_res = install_fast_fbneo(bin_dir, consent=True)
+          print('Bundled fast FBNeo:', fb_res)
+
+          ff_res = install_ffmpeg_latest(dist, consent=True)
+          lic_src = dist / 'tools' / 'ffmpeg_LICENSE.txt'
+          lic_dst = dist / 'tools' / 'FFMPEG_LICENSE.txt'
+          if lic_src.is_file() and not lic_dst.is_file():
+              lic_src.replace(lic_dst)
+          print('Bundled FFmpeg:', ff_res)
+
+          build_companion.verify_clean_companion_dir(dist, allow_bundled_tools=True)
+          assert (dist / 'bin' / 'fcadefbneo_fast.exe').is_file()
+          assert (dist / 'bin' / 'fcadefbneo_fast_license.txt').is_file()
+          assert (dist / 'tools' / 'ffmpeg.exe').is_file()
+          print('Verified private bundled tools cleanly staged.')
+          "
 
       - name: Build zero-UAC per-user Windows installer (Inno Setup)
         shell: pwsh
@@ -96,6 +127,6 @@ jobs:
             ## Fightcade Lab Windows Companion
 
             - **License:** `AGPL-3.0-or-later` (see `LICENSE.txt` and `THIRD_PARTY_NOTICES.md`).
-            - **Zero bundled ROMs or external binaries:** Uses your own local Fightcade install and ROMs. Optional `fcadefbneo_fast.exe` and `ffmpeg.exe` are downloaded inside the Setup Wizard only after explicit user consent with SHA-256 checksum verification.
+            - **Zero extra setup, zero ROMs bundled:** `fcadefbneo_fast.exe` (FBNeo non-commercial license) and `ffmpeg.exe` (GPL-3.0) are bundled privately inside the app folder with their verbatim licenses, never modifying your system `PATH` or your Fightcade installation. Uses your own local Fightcade install and ROMs.
             - **Windows SmartScreen note:** This is a new unsigned open-source release compiled publicly from this repository by GitHub Actions (SignPath Foundation code signing is planned once the project grows). Windows Defender SmartScreen may show an "Unknown publisher" prompt on first launch. Click **More info -> Run anyway**, verify the installer hash against `SHA256SUMS.txt`, or inspect and run directly from source.
             - **Checksums:** Verify `FightcadeLabSetup-*.exe` against `SHA256SUMS.txt`.

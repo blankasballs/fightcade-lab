@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
 from typing import Any, Callable
 from urllib.parse import urlsplit
 import zipfile
@@ -42,6 +43,15 @@ FFMPEG_DEFAULT_SHA256_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-e
 
 _SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
 _SHA256_HEX_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+
+_DOWNLOAD_LOCKS: dict[str, threading.Lock] = {
+    "fast_fbneo": threading.Lock(),
+    "ffmpeg": threading.Lock(),
+}
+
+
+class ToolDownloadInProgressError(RuntimeError):
+    """Raised when a second concurrent download of the same external tool is attempted."""
 
 
 def _require_https_url(url: str, *, allowed_prefix: str | None = None, label: str = "URL") -> str:
@@ -153,6 +163,31 @@ def install_fast_fbneo(
     """Consent-gated SHA-256 verified install of external `fcadefbneo_fast.exe` + FBNeo `license.txt`."""
     if not consent:
         raise PermissionError("Explicit user consent is required before downloading external fcadefbneo_fast.exe")
+    lock = _DOWNLOAD_LOCKS["fast_fbneo"]
+    if not lock.acquire(blocking=False):
+        raise ToolDownloadInProgressError("Fast Capture Engine download is already in progress.")
+    try:
+        return _install_fast_fbneo_locked(
+            fbneo_dir,
+            release_api_url=release_api_url,
+            expected_sha256=expected_sha256,
+            sums_signature_b64=sums_signature_b64,
+            public_key_b64=public_key_b64,
+            session=session,
+        )
+    finally:
+        lock.release()
+
+
+def _install_fast_fbneo_locked(
+    fbneo_dir: Path,
+    *,
+    release_api_url: str = FAST_FBNEO_RELEASES_API,
+    expected_sha256: str | None = None,
+    sums_signature_b64: str | None = None,
+    public_key_b64: str | None = None,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
     target_dir = fbneo_dir.resolve()
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Fightcade FBNeo directory does not exist: {target_dir}")
@@ -278,6 +313,29 @@ def install_ffmpeg_from_zip(
     """
     if not consent:
         raise PermissionError("Explicit user consent is required before downloading external ffmpeg.exe")
+    lock = _DOWNLOAD_LOCKS["ffmpeg"]
+    if not lock.acquire(blocking=False):
+        raise ToolDownloadInProgressError("FFmpeg download is already in progress.")
+    try:
+        return _install_ffmpeg_from_zip_locked(
+            data_dir,
+            zip_url=zip_url,
+            expected_sha256=expected_sha256,
+            sha256_url=sha256_url,
+            session=session,
+        )
+    finally:
+        lock.release()
+
+
+def _install_ffmpeg_from_zip_locked(
+    data_dir: Path,
+    *,
+    zip_url: str = FFMPEG_DEFAULT_RELEASE_URL,
+    expected_sha256: str | None = None,
+    sha256_url: str | None = None,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
     zip_url = _require_https_url(zip_url, label="FFmpeg zip URL")
     sess = session or requests.Session()
 
