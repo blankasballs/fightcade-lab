@@ -1188,6 +1188,12 @@ def trigger_background_byoc_sync(
             for qid in targets:
                 _set_sync_runtime(active_quark_id=qid)
                 sync_match_to_byoc(qid, data_dir=data_dir, session=session)
+            try:
+                from fightcade_analysis.cloud_sync import sync_metadata_with_cloud
+
+                sync_metadata_with_cloud(data_dir, session=session)
+            except Exception:  # noqa: BLE001
+                pass
             pull_cloud_notes_to_local(data_dir, session=session)
             _set_sync_runtime(last_error=None, last_sync_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         except Exception as exc:  # noqa: BLE001

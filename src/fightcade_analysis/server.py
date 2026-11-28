@@ -34,10 +34,16 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from fightcade_analysis.annotations import (
     create_annotation,
     delete_annotation,
+    get_annotation,
     get_set_note,
     list_annotations,
     update_annotation,
     upsert_set_note,
+)
+from fightcade_analysis.cloud_sync import (
+    cancel_pending_metadata_sync,
+    record_local_tombstone,
+    schedule_metadata_sync,
 )
 from fightcade_analysis.clip_renderer import (
     DEFAULT_DATA_DIR,
@@ -119,6 +125,7 @@ from fightcade_analysis.companion_bridge import (
     complete_pairing,
     extract_bearer_or_header_token,
     get_cloud_base_url,
+    get_cloud_token,
     get_pairing_state,
     is_allowed_companion_origin,
     is_cross_origin_allowed_web,
@@ -133,6 +140,7 @@ from fightcade_analysis.share_export import (
     publish_moment_to_cloud,
     revoke_cloud_share_link,
     rotate_cloud_share_link,
+    sync_shared_moment_edit,
 )
 from fightcade_analysis.takeover import TakeoverManager, get_windows_desktop_name
 from fightcade_analysis.takeover_responses import TakeoverExportWatcher
@@ -1384,10 +1392,13 @@ def make_handler(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
                     return
+                if cloud_tok:
+                    schedule_metadata_sync(data_root, delay_s=1.0)
                 self._send_json(HTTPStatus.OK, res)
                 return
 
             if req_path == "/api/companion/unpair":
+                cancel_pending_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, revoke_pairing(data_root))
                 return
 
@@ -1528,6 +1539,7 @@ def make_handler(
                 if updated_pl is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Playlist '{pl_id}' not found"})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "playlist": updated_pl})
                 return
 
@@ -1557,6 +1569,7 @@ def make_handler(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "goal": goal})
                 return
 
@@ -1568,6 +1581,7 @@ def make_handler(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "playlist": pl})
                 return
 
@@ -1892,6 +1906,7 @@ def make_handler(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "annotation": ann})
                 return
 
@@ -1909,6 +1924,7 @@ def make_handler(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "set_note": rec})
                 return
 
@@ -2056,6 +2072,7 @@ def make_handler(
                 if updated_g is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Focus goal '{goal_id}' not found"})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "goal": updated_g})
                 return
 
@@ -2069,6 +2086,7 @@ def make_handler(
                 if updated_pl is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Playlist '{pl_id}' not found"})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "playlist": updated_pl})
                 return
 
@@ -2100,7 +2118,16 @@ def make_handler(
             if updated is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Annotation '{ann_id}' not found"})
                 return
-            self._send_json(HTTPStatus.OK, {"ok": True, "annotation": updated})
+            share_synced = False
+            if (
+                updated.get("cloud_moment_id")
+                and str(updated.get("cloud_visibility") or "").lower() == "unlisted"
+                and bool(updated.get("include_note_on_share"))
+            ):
+                sync_res = sync_shared_moment_edit(updated, data_dir=data_root)
+                share_synced = bool(sync_res.get("ok"))
+            schedule_metadata_sync(data_root)
+            self._send_json(HTTPStatus.OK, {"ok": True, "annotation": updated, "share_synced": share_synced})
 
         def do_DELETE(self) -> None:  # noqa: N802
             if not self._is_valid_host():
@@ -2142,6 +2169,7 @@ def make_handler(
                 if updated_pl is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Playlist '{pl_id}' not found"})
                     return
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "playlist": updated_pl})
                 return
             m_ann = _ANN_ITEM_API_RE.match(req_path)
@@ -2161,6 +2189,8 @@ def make_handler(
                 if not removed:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Focus goal '{goal_id}' not found"})
                     return
+                record_local_tombstone("playlist", goal_id, data_root)
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "deleted": goal_id})
                 return
 
@@ -2174,10 +2204,44 @@ def make_handler(
                 if not removed:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Playlist '{pl_id}' not found"})
                     return
+                record_local_tombstone("playlist", pl_id, data_root)
+                schedule_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, {"ok": True, "deleted": pl_id})
                 return
 
             ann_id = m_ann.group(1)
+            qs_del = parse_qs(urlsplit(self.path).query)
+            raw_rev = (qs_del.get("revoke_share") or [""])[0].strip().lower()
+            revoke_share = raw_rev in ("1", "true", "yes")
+            if not revoke_share:
+                raw_len = int(self.headers.get("Content-Length") or "0")
+                if 0 < raw_len <= 16_384:
+                    try:
+                        del_body = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+                        if isinstance(del_body, dict):
+                            revoke_share = bool(del_body.get("revoke_share", False))
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+            existing_ann = get_annotation(ann_id, data_dir=data_root)
+            share_revoked: bool | None = None
+            if (
+                revoke_share
+                and existing_ann
+                and existing_ann.get("cloud_moment_id")
+                and (
+                    str(existing_ann.get("cloud_visibility") or "").lower() == "unlisted"
+                    or bool(existing_ann.get("cloud_share_url"))
+                )
+            ):
+                try:
+                    revoke_cloud_share_link(
+                        ann_id,
+                        cloud_moment_id=str(existing_ann["cloud_moment_id"]),
+                        data_dir=data_root,
+                    )
+                    share_revoked = True
+                except Exception:  # noqa: BLE001
+                    share_revoked = False
             try:
                 removed = delete_annotation(ann_id, data_dir=data_root)
             except ValueError as exc:
@@ -2186,7 +2250,17 @@ def make_handler(
             if not removed:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Annotation '{ann_id}' not found"})
                 return
-            self._send_json(HTTPStatus.OK, {"ok": True, "deleted": ann_id})
+            record_local_tombstone(
+                "moment",
+                ann_id,
+                data_root,
+                cloud_id=str((existing_ann or {}).get("cloud_moment_id") or "").strip() or None,
+            )
+            schedule_metadata_sync(data_root)
+            resp_del: dict[str, Any] = {"ok": True, "deleted": ann_id}
+            if share_revoked is not None:
+                resp_del["share_revoked"] = share_revoked
+            self._send_json(HTTPStatus.OK, resp_del)
 
     return ReportsHTTPHandler
 
@@ -2308,6 +2382,14 @@ def create_server(
     if match_watcher is None and watch_matches:
         watcher.start()
         owned_workers.append(watcher)
+    if watch_matches and get_cloud_token(data_dir):
+        schedule_metadata_sync(data_dir, delay_s=1.0)
+
+    class _SyncTimerStopper:
+        def stop(self) -> None:
+            cancel_pending_metadata_sync(data_dir)
+
+    owned_workers.append(_SyncTimerStopper())
 
     srv._fc_owned_workers = tuple(owned_workers)  # type: ignore[attr-defined]
     srv.fc_watcher = watcher  # type: ignore[attr-defined]

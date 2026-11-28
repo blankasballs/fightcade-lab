@@ -1397,3 +1397,50 @@ def revoke_cloud_share_link(
         "moment": cloud_moment,
         **local_patch,
     }
+
+
+def sync_shared_moment_edit(
+    annotation: dict[str, Any],
+    *,
+    data_dir: Path = DEFAULT_DATA_DIR,
+    cloud_base_url: str | None = None,
+    session: Any | None = None,
+    timeout_s: float = 6.0,
+) -> dict[str, Any]:
+    """Best-effort auto-PATCH to Cloud when editing a published moment with `include_note_on_share=True`.
+
+    Strictly non-fatal: local edits must always succeed even when offline or unpaired.
+    """
+    if not isinstance(annotation, dict):
+        return {"ok": False, "skipped": True, "reason": "invalid_annotation"}
+    cm_id = str(annotation.get("cloud_moment_id") or "").strip()
+    vis = str(annotation.get("cloud_visibility") or "").strip().lower()
+    if not cm_id or vis != "unlisted" or not bool(annotation.get("include_note_on_share")):
+        return {"ok": False, "skipped": True, "reason": "not_shared_with_note"}
+
+    data_root = data_dir.resolve()
+    cloud_token = get_cloud_token(data_root)
+    if not cloud_token:
+        return {"ok": False, "skipped": True, "reason": "cloud_not_connected"}
+
+    base_url = (cloud_base_url or get_cloud_base_url()).rstrip("/")
+    sess = session or requests.Session()
+    patch_body: dict[str, Any] = {
+        "note": str(annotation.get("note") or "")[:2000],
+        "tags": list(annotation.get("tags") or []),
+    }
+    try:
+        st, data = _cloud_request_json(
+            sess,
+            "PATCH",
+            f"{base_url}/api/moments/{cm_id}",
+            cloud_token=cloud_token,
+            json_body=patch_body,
+            timeout_s=timeout_s,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+    if st >= 400 or data.get("ok") is False:
+        return {"ok": False, "status_code": st, "error": str(data.get("error") or f"HTTP {st}")}
+    return {"ok": True, "cloud_moment_id": cm_id, "moment": data.get("moment")}

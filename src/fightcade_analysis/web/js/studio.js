@@ -2513,16 +2513,36 @@ async function dismissSelectMarkInStudio(id) {
 }
 
 async function removeNote(id) {
-  if (!confirm("Delete this moment note?")) return;
+  const ann = (state.annotations || []).find(x => x.id === id) || null;
+  const hasShare = Boolean(
+    ann && (
+      ann.cloud_visibility === "unlisted" ||
+      ann.cloud_share_url ||
+      ann.visibility === "unlisted" ||
+      ann.share_url
+    )
+  );
+  const promptMsg = hasShare
+    ? "This moment has an active share link. Delete it and revoke the share link?"
+    : "Delete this moment note?";
+  if (!confirm(promptMsg)) return;
   try {
-    await api(`/api/annotations/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const delRes = await api(`/api/annotations/${encodeURIComponent(id)}${hasShare ? "?revoke_share=1" : ""}`, { method: "DELETE" });
     if (state.studioEditId === id) cancelStudioInlineEdit(false);
     state.annotations = state.annotations.filter(x => x.id !== id);
     renderMatchAndRoundTabs();
     renderNotesList();
     updateHudAndTimeline();
     loadHubNotes(true);
-    toast("Deleted");
+    if (hasShare) {
+      toast(
+        delRes && delRes.share_revoked === false
+          ? "Moment deleted locally (could not reach cloud to revoke link)"
+          : "Moment deleted and share link revoked"
+      );
+    } else {
+      toast("Deleted");
+    }
   } catch (err) {
     toast(err.message);
   }

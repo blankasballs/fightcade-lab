@@ -871,12 +871,14 @@ async function saveHubEdit(id) {
   const btn = document.getElementById("btnSaveHubEdit");
   if (btn) btn.disabled = true;
   try {
-    if (n.source === "annotation" || n.source === "takeover_response") {
+    if (n.source === "annotation" || n.source === "takeover_response" || n.source === "moment" || n.source === "mobile_note") {
       await api(`/api/annotations/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ kind: savedKind, tags, note }) });
     } else if (n.source === "select_mark") {
       await api(`/api/queue/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ kind: savedKind, tags, note }) });
     } else if (n.source === "set_note") {
       await api("/api/set-notes", { method: "POST", body: JSON.stringify({ quark_id: n.quark_id, tags, note }) });
+    } else {
+      throw new Error("Unsupported note type for editing.");
     }
     closeAllTagPickers();
     state.hubEditId = null;
@@ -892,23 +894,50 @@ async function saveHubEdit(id) {
 async function deleteHubNote(id) {
   const n = state.hubNotes.find(x => x.id === id);
   if (!n) return;
-  const promptMsg = n.entry_type === "select_mark"
-    ? "Dismiss this bookmark?"
-    : (n.entry_type === "set_note"
-      ? "Clear this set takeaway note?"
-      : (n.source === "takeover_response" ? "Delete this labbed answer and its clip files?" : "Delete this moment note?"));
+  const isMomentSource = (
+    n.source === "annotation" ||
+    n.source === "takeover_response" ||
+    n.source === "moment" ||
+    n.source === "mobile_note"
+  );
+  const hasShare = Boolean(
+    isMomentSource && (
+      n.cloud_visibility === "unlisted" ||
+      n.cloud_share_url ||
+      n.visibility === "unlisted" ||
+      n.share_url
+    )
+  );
+  const promptMsg = hasShare
+    ? "This moment has an active share link. Delete it and revoke the share link?"
+    : (n.entry_type === "select_mark"
+      ? "Dismiss this bookmark?"
+      : (n.entry_type === "set_note"
+        ? "Clear this set takeaway note?"
+        : (n.source === "takeover_response" ? "Delete this labbed answer and its clip files?" : "Delete this moment note?")));
   if (!confirm(promptMsg)) return;
   try {
-    if (n.source === "annotation" || n.source === "takeover_response") {
-      await api(`/api/annotations/${encodeURIComponent(id)}`, { method: "DELETE" });
+    let delRes = null;
+    if (isMomentSource) {
+      delRes = await api(`/api/annotations/${encodeURIComponent(id)}${hasShare ? "?revoke_share=1" : ""}`, { method: "DELETE" });
     } else if (n.source === "select_mark") {
-      await api("/api/queue/status", { method: "POST", body: JSON.stringify({ id, status: "dismissed" }) });
+      delRes = await api("/api/queue/status", { method: "POST", body: JSON.stringify({ id, status: "dismissed" }) });
     } else if (n.source === "set_note") {
-      await api("/api/set-notes", { method: "POST", body: JSON.stringify({ quark_id: n.quark_id, note: "", tags: [] }) });
+      delRes = await api("/api/set-notes", { method: "POST", body: JSON.stringify({ quark_id: n.quark_id, note: "", tags: [] }) });
+    } else {
+      throw new Error("Unsupported note type for deletion.");
     }
     if (state.previewNoteId === id) { stopMiniPreview(); state.previewNoteId = null; }
     if (state.hubEditId === id) state.hubEditId = null;
-    toast(n.entry_type === "select_mark" ? "Dismissed" : "Deleted");
+    if (hasShare) {
+      toast(
+        delRes && delRes.share_revoked === false
+          ? "Moment deleted locally (could not reach cloud to revoke link)"
+          : "Moment deleted and share link revoked"
+      );
+    } else {
+      toast(n.entry_type === "select_mark" ? "Dismissed" : "Deleted");
+    }
     await loadHubNotes(true);
   } catch (err) {
     toast(err.message);
