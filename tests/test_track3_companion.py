@@ -104,14 +104,14 @@ def test_companion_pna_cors_and_pairing_lifecycle(tmp_path: Path) -> None:
         )
         assert r_bad_post.status_code == 403
 
-        # 1c. Unpaired hosted origin blocked on POST /api/takeover
+        # 1c. Unpaired hosted origin blocked on POST /api/takeover (401 missing token)
         r_unpaired = requests.post(
             f"{base}/api/takeover",
             json={"quark_id": "1728857242828-5771", "frame": 19501, "player": 1},
             headers={"Origin": hosted_origin},
             timeout=5,
         )
-        assert r_unpaired.status_code == 403
+        assert r_unpaired.status_code == 401
 
         # 1d. Issue 1-time pairing code locally -> exchange from hosted origin -> unlock takeover
         r_code = requests.post(f"{base}/api/companion/pair-code", json={}, headers={"Origin": base}, timeout=5)
@@ -158,7 +158,7 @@ def test_companion_pna_cors_and_pairing_lifecycle(tmp_path: Path) -> None:
         assert len(launched) == 1
         assert launched[0]["quark_id"] == "1728857242828-5771"
 
-        # Unpair rotates token and immediately blocks old token
+        # Unpair rotates token and immediately blocks old token (401 invalid token)
         r_unpair = requests.post(f"{base}/api/companion/unpair", json={}, headers={"Origin": base}, timeout=5)
         assert r_unpair.status_code == 200
         r_revoked = requests.post(
@@ -167,7 +167,7 @@ def test_companion_pna_cors_and_pairing_lifecycle(tmp_path: Path) -> None:
             headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
             timeout=5,
         )
-        assert r_revoked.status_code == 403
+        assert r_revoked.status_code == 401
 
         # Watcher pause & onboarding endpoints work locally
         r_pause = requests.post(f"{base}/api/watcher/pause", json={"paused": True}, headers={"Origin": base}, timeout=5)
@@ -232,6 +232,94 @@ def test_uri_scheme_parse_validation_and_dispatch(tmp_path: Path) -> None:
     res = dispatch_companion_uri(uri, data_dir=tmp_path, post_fn=fake_post)
     assert res["dispatched_via"] == "running_companion"
     assert posted[0]["headers"]["X-Fightcade-Lab-Token"].startswith("fcl_")
+
+    # Local-initiated pairing URI (`fightcadelab://pair`) opens https://fightcadelab.com/pair?code=...
+    opened_urls: list[str] = []
+
+    class FakePairResp:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {"ok": True, "code": "paircode1234", "pair_url": "https://fightcadelab.com/pair?code=paircode1234"}
+
+    res_pair = dispatch_companion_uri(
+        "fightcadelab://pair",
+        data_dir=tmp_path,
+        post_fn=lambda url, **_kw: FakePairResp(),
+        open_browser_fn=opened_urls.append,
+    )
+    assert res_pair["ok"] is True
+    assert opened_urls == ["https://fightcadelab.com/pair?code=paircode1234"]
+
+
+def test_tray_win32_popup_menu_64bit_and_unified_open_web_ui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+    import sys
+
+    from fightcade_analysis.companion_bridge import complete_pairing, issue_pairing_code
+    from fightcade_analysis.tray_app import (
+        CMD_ACTIVITY_LOG,
+        CMD_OPEN,
+        CMD_PAIR_BROWSER,
+        CMD_QUIT,
+        CMD_REGISTER_URI,
+        CMD_TOGGLE_STARTUP,
+        CMD_TOGGLE_WATCHER,
+        MF_BYCOMMAND,
+        _configure_win32_tray_signatures,
+        build_tray_popup_menu,
+    )
+
+    opened: list[str] = []
+    monkeypatch.setattr("fightcade_analysis.tray_app.webbrowser.open", opened.append)
+
+    ctrl = CompanionTrayController(data_dir=tmp_path, watch_matches=False)
+    # Unpaired: opens https://fightcadelab.com/pair?code=...
+    u1 = ctrl.open_web_ui()
+    assert u1.startswith("https://fightcadelab.com/pair?code=")
+    assert opened[-1] == u1
+
+    # Paired: opens https://fightcadelab.com/
+    issued = issue_pairing_code(tmp_path)
+    complete_pairing(issued["code"], origin="https://fightcadelab.com", cloud_user_id="usr_1", data_dir=tmp_path)
+    u2 = ctrl.open_web_ui()
+    assert u2 == "https://fightcadelab.com/"
+    assert opened[-1] == "https://fightcadelab.com/"
+
+    # Pair Browser menu action always mints a fresh pair URL
+    u3 = ctrl.open_pair_browser()
+    assert u3.startswith("https://fightcadelab.com/pair?code=")
+
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        kernel32 = ctypes.windll.kernel32
+        _configure_win32_tray_signatures(user32, shell32, kernel32)
+        hmenu = build_tray_popup_menu(
+            user32,
+            watcher_paused=False,
+            startup_enabled=True,
+            uri_registered=True,
+        )
+        assert hmenu
+        try:
+            expected = {
+                CMD_OPEN: "Open Fightcade Lab",
+                CMD_PAIR_BROWSER: "Pair Browser",
+                CMD_TOGGLE_WATCHER: "Pause Auto-Capture",
+                CMD_ACTIVITY_LOG: "Activity Log",
+                CMD_TOGGLE_STARTUP: "Start with Windows",
+                CMD_REGISTER_URI: "Register fightcadelab:// Links",
+                CMD_QUIT: "Quit Fightcade Lab",
+            }
+            for cmd_id, label in expected.items():
+                buf = ctypes.create_unicode_buffer(128)
+                n = user32.GetMenuStringW(hmenu, cmd_id, buf, 128, MF_BYCOMMAND)
+                assert n > 0 and buf.value == label
+        finally:
+            user32.DestroyMenu(hmenu)
 
 
 # ---------------------------------------------------------------------------

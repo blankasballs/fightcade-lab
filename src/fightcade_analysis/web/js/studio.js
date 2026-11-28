@@ -668,8 +668,20 @@ function loadRound(idx, opts = {}) {
   _studioPendingAutoPlay = Boolean(opts && opts.autoPlay);
   if (video) {
     video.pause();
-    video.src = r.video_url;
-    video.load();
+    if (typeof resolveMediaSrc === "function" && typeof isCompanionBound === "function" && isCompanionBound()) {
+      const targetUrl = r.video_url;
+      resolveMediaSrc(targetUrl, "studio_round").then(resolved => {
+        if (curRound() && curRound().video_url === targetUrl && resolved) {
+          video.src = resolved;
+          video.load();
+        }
+      }).catch(err => {
+        toast("Failed to load local replay video: " + err.message);
+      });
+    } else {
+      video.src = r.video_url;
+      video.load();
+    }
   }
   state.currentFrameOffset = 0;
   renderMatchAndRoundTabs();
@@ -2726,18 +2738,32 @@ function _startStudioCardPreview(wrapEl, pinned = false) {
   const s = parseFloat(wrapEl.dataset.startS) || 0;
   const e = parseFloat(wrapEl.dataset.endS) || (s + 2);
   vid.muted = true;
-  if (vid.currentTime < s || vid.currentTime >= e - 0.05) {
-    try { vid.currentTime = s; } catch (_) {}
-  }
   _studioActiveCardPreview = wrapEl;
   if (pinned) _studioPinnedCardPreviewId = wrapEl.dataset.previewId || null;
   wrapEl.classList.add("is-playing");
   wrapEl.classList.toggle("is-pinned", Boolean(pinned));
   _syncStudioCardBadge(wrapEl);
 
-  const playPromise = vid.play();
-  if (playPromise && typeof playPromise.catch === "function") {
-    playPromise.catch(() => {});
+  const playNow = () => {
+    if (vid.currentTime < s || vid.currentTime >= e - 0.05) {
+      try { vid.currentTime = s; } catch (_) {}
+    }
+    const playPromise = vid.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+  };
+  const pendingSrc = vid.dataset && vid.dataset.mediaSrc;
+  if (pendingSrc && !vid.getAttribute("src") && typeof resolveMediaSrc === "function") {
+    resolveMediaSrc(pendingSrc, "studio_card_preview").then(resolved => {
+      if (!resolved || _studioActiveCardPreview !== wrapEl) return;
+      vid.src = resolved;
+      vid.load();
+      if (vid.readyState >= 1) playNow();
+      else vid.addEventListener("loadedmetadata", playNow, { once: true });
+    }).catch(() => {});
+  } else {
+    playNow();
   }
   if (_studioCardPreviewRaf) cancelAnimationFrame(_studioCardPreviewRaf);
   _studioCardPreviewRaf = requestAnimationFrame(_tickStudioCardPreview);
@@ -2789,6 +2815,10 @@ function _renderStudioCardPreviewHtml(a, aRound) {
   const startSec = _gfToVideoSec(aRound, startGf);
   const endSec = Math.max(startSec + 0.25, _gfToVideoSec(aRound, endGf));
   const durLabel = `${Math.max(0.2, endSec - startSec).toFixed(1)}s`;
+  const useBlobPreview = Boolean(typeof isCompanionBound === "function" && isCompanionBound() && typeof _isCompanionLocalMediaUrl === "function" && _isCompanionLocalMediaUrl(aRound.video_url));
+  const videoAttr = useBlobPreview
+    ? `data-media-src="${esc(aRound.video_url)}#t=${startSec.toFixed(3)}"`
+    : `src="${esc(aRound.video_url)}#t=${startSec.toFixed(3)}"`;
   return `
     <div class="studio-card-preview"
          data-preview-id="${esc(a.id)}"
@@ -2799,7 +2829,7 @@ function _renderStudioCardPreviewHtml(a, aRound) {
          onmouseenter="onStudioCardPreviewEnter(this)"
          onmouseleave="onStudioCardPreviewLeave(this)"
          onclick="toggleStudioCardPreview(this, event)">
-      <video muted playsinline webkit-playsinline preload="metadata" src="${esc(aRound.video_url)}#t=${startSec.toFixed(3)}"></video>
+      <video muted playsinline webkit-playsinline preload="metadata" ${videoAttr}></video>
       <div class="studio-card-preview-overlay">
         <div class="studio-card-play-icon">▶</div>
       </div>
@@ -2815,6 +2845,10 @@ function _renderResponseCardPreviewHtml(resp) {
   const frameCnt = Number(resp.frame_count || 0);
   const durSec = frameCnt > 1 ? Math.max(0.25, (frameCnt - 1) / 60) : 2.0;
   const durLabel = `${durSec.toFixed(1)}s`;
+  const useBlobResp = Boolean(typeof isCompanionBound === "function" && isCompanionBound() && typeof _isCompanionLocalMediaUrl === "function" && _isCompanionLocalMediaUrl(clipUrl));
+  const respVideoAttr = useBlobResp
+    ? `data-media-src="${esc(clipUrl)}"`
+    : `src="${esc(clipUrl)}"`;
   return `
     <div class="studio-card-preview"
          data-preview-id="${esc(resp.id)}"
@@ -2825,7 +2859,7 @@ function _renderResponseCardPreviewHtml(resp) {
          onmouseenter="onStudioCardPreviewEnter(this)"
          onmouseleave="onStudioCardPreviewLeave(this)"
          onclick="toggleStudioCardPreview(this, event)">
-      <video muted playsinline webkit-playsinline preload="metadata" src="${esc(clipUrl)}"></video>
+      <video muted playsinline webkit-playsinline preload="metadata" ${respVideoAttr}></video>
       <div class="studio-card-preview-overlay">
         <div class="studio-card-play-icon">▶</div>
       </div>

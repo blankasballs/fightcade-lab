@@ -73,7 +73,7 @@ class ByocError(RuntimeError):
 
 
 class ByocNotConnectedError(ByocError):
-    def __init__(self, message: str = "BYOC Cloudflare R2 is not configured yet.") -> None:
+    def __init__(self, message: str = "Mobile Replay Sync cloud storage is not configured yet.") -> None:
         super().__init__(message, status_code=400, code="byoc_not_connected")
 
 
@@ -89,7 +89,7 @@ class ByocCloudAuthError(ByocError):
 def validate_account_id(raw: Any) -> str:
     clean = str(raw or "").strip().lower()
     if not R2_ACCOUNT_ID_RE.match(clean):
-        raise ValueError("account_id must be a valid 32-character hexadecimal Cloudflare Account ID")
+        raise ValueError("account_id must be a valid 32-character hexadecimal Storage Account ID")
     return clean
 
 
@@ -331,14 +331,14 @@ def head_bucket(
     try:
         resp = _http_client(session).head(url, headers=headers, timeout=timeout)
     except requests.RequestException as exc:
-        raise ByocError(f"Could not reach Cloudflare R2 bucket: {exc}", status_code=502) from exc
+        raise ByocError(f"Could not reach cloud storage bucket: {exc}", status_code=502) from exc
     if resp.status_code == 200:
         return True
     if resp.status_code in (401, 403):
-        raise ByocError("R2 credentials were rejected (check Account ID, Bucket Name, and API token permissions).", status_code=400)
+        raise ByocError("Cloud storage credentials were rejected (check Storage Account ID, Bucket Name, and API token permissions).", status_code=400)
     if resp.status_code == 404:
-        raise ByocError(f"R2 bucket '{cfg['bucket_name']}' was not found.", status_code=400)
-    raise ByocError(f"R2 bucket check failed (HTTP {resp.status_code}).", status_code=502)
+        raise ByocError(f"Storage bucket '{cfg['bucket_name']}' was not found.", status_code=400)
+    raise ByocError(f"Storage bucket check failed (HTTP {resp.status_code}).", status_code=502)
 
 
 def put_bucket_cors(
@@ -367,15 +367,15 @@ def put_bucket_cors(
     try:
         resp = _http_client(session).put(url, headers=headers, data=xml_bytes, timeout=timeout)
     except requests.RequestException as exc:
-        raise ByocError(f"Failed to configure R2 CORS policy: {exc}", status_code=502) from exc
+        raise ByocError(f"Failed to configure cloud storage CORS policy: {exc}", status_code=502) from exc
     if resp.status_code in (200, 204):
         return True
     if resp.status_code in (401, 403):
         raise ByocError(
-            "R2 token lacks permission to configure CORS (grant Object Read & Write / Admin Read & Write on this bucket).",
+            "Cloud storage token lacks permission to configure CORS (grant Object Read & Write / Admin Read & Write on this bucket).",
             status_code=400,
         )
-    raise ByocError(f"Failed to set R2 CORS policy (HTTP {resp.status_code}).", status_code=502)
+    raise ByocError(f"Failed to set cloud storage CORS policy (HTTP {resp.status_code}).", status_code=502)
 
 
 def put_object(
@@ -412,9 +412,9 @@ def put_object(
     try:
         resp = _http_client(session).put(url, headers=headers, data=payload, timeout=timeout)
     except requests.RequestException as exc:
-        raise ByocError(f"R2 upload failed for {clean_key}: {exc}", status_code=502) from exc
+        raise ByocError(f"Cloud storage upload failed for {clean_key}: {exc}", status_code=502) from exc
     if resp.status_code not in (200, 201, 204):
-        raise ByocError(f"R2 upload failed for {clean_key} (HTTP {resp.status_code}).", status_code=502)
+        raise ByocError(f"Cloud storage upload failed for {clean_key} (HTTP {resp.status_code}).", status_code=502)
     return len(payload)
 
 
@@ -425,7 +425,7 @@ def delete_object(
     session: requests.Session | None = None,
     timeout: float = 30.0,
 ) -> bool:
-    """Delete an evicted object from the user's R2 bucket."""
+    """Delete an evicted object from the user's cloud storage bucket."""
     clean_key = validate_byoc_key(key)
     url, headers = sign_r2_request(
         method="DELETE",
@@ -438,10 +438,10 @@ def delete_object(
     try:
         resp = _http_client(session).delete(url, headers=headers, timeout=timeout)
     except requests.RequestException as exc:
-        raise ByocError(f"R2 delete failed for {clean_key}: {exc}", status_code=502) from exc
+        raise ByocError(f"Cloud storage delete failed for {clean_key}: {exc}", status_code=502) from exc
     if resp.status_code in (200, 204, 404):
         return True
-    raise ByocError(f"R2 delete failed for {clean_key} (HTTP {resp.status_code}).", status_code=502)
+    raise ByocError(f"Cloud storage delete failed for {clean_key} (HTTP {resp.status_code}).", status_code=502)
 
 
 # ---------------------------------------------------------------------------

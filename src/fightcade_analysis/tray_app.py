@@ -28,7 +28,12 @@ import threading
 import webbrowser
 from typing import Any
 
-from fightcade_analysis.companion_bridge import fetch_remote_companion_config
+from fightcade_analysis.companion_bridge import (
+    fetch_remote_companion_config,
+    get_cloud_base_url,
+    get_pairing_state,
+    issue_pairing_code,
+)
 from fightcade_analysis.env_config import DEFAULT_DATA_DIR, is_frozen_runtime
 from fightcade_analysis.mobile_ui import WEB_ASSETS_DIR
 from fightcade_analysis.server import DEFAULT_HOST, DEFAULT_PORT, create_server
@@ -105,10 +110,12 @@ def set_start_with_windows(enabled: bool, command: str | None = None) -> dict[st
 # Pure-Win32 Tray Icon Controller (`Shell_NotifyIconW`)
 # ---------------------------------------------------------------------------
 
+WM_NULL = 0x0000
 WM_DESTROY = 0x0002
 WM_COMMAND = 0x0111
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
+WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 
@@ -158,7 +165,112 @@ CMD_TOGGLE_WATCHER = 1002
 CMD_ACTIVITY_LOG = 1003
 CMD_TOGGLE_STARTUP = 1004
 CMD_REGISTER_URI = 1005
+CMD_PAIR_BROWSER = 1006
 CMD_QUIT = 1099
+
+MF_BYCOMMAND = 0x00000000
+
+
+def _configure_win32_tray_signatures(user32: Any, shell32: Any, kernel32: Any) -> None:
+    """Declare explicit 64-bit-safe argtypes/restype on all Win32 tray APIs (prevents HMENU/HWND truncation)."""
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+    user32.RegisterClassW.argtypes = [ctypes.c_void_p]
+    user32.RegisterClassW.restype = wintypes.ATOM
+
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        wintypes.HMENU,
+        wintypes.HINSTANCE,
+        wintypes.LPVOID,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+
+    user32.CreatePopupMenu.argtypes = []
+    user32.CreatePopupMenu.restype = wintypes.HMENU
+
+    user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+    user32.AppendMenuW.restype = wintypes.BOOL
+
+    user32.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    user32.GetMenuStringW.restype = ctypes.c_int
+
+    user32.TrackPopupMenu.argtypes = [
+        wintypes.HMENU,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        ctypes.c_void_p,
+    ]
+    user32.TrackPopupMenu.restype = wintypes.BOOL
+
+    user32.DestroyMenu.argtypes = [wintypes.HMENU]
+    user32.DestroyMenu.restype = wintypes.BOOL
+
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
+
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
+
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.GetMessageW.restype = ctypes.c_int
+
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = ctypes.c_ssize_t
+
+    user32.PostQuitMessage.argtypes = [ctypes.c_int]
+    user32.PostQuitMessage.restype = None
+
+    shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+    shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+
+
+def build_tray_popup_menu(
+    user32: Any,
+    *,
+    watcher_paused: bool,
+    startup_enabled: bool,
+    uri_registered: bool,
+) -> Any:
+    """Create and populate the Win32 tray context menu with 64-bit-safe Unicode labels."""
+    hmenu = user32.CreatePopupMenu()
+    user32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, "Open Fightcade Lab")
+    user32.AppendMenuW(hmenu, MF_STRING, CMD_PAIR_BROWSER, "Pair Browser")
+    pause_label = "Resume Auto-Capture" if watcher_paused else "Pause Auto-Capture"
+    user32.AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_WATCHER, pause_label)
+    user32.AppendMenuW(hmenu, MF_STRING, CMD_ACTIVITY_LOG, "Activity Log")
+    user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+    startup_flags = MF_STRING | (MF_CHECKED if startup_enabled else 0)
+    user32.AppendMenuW(hmenu, startup_flags, CMD_TOGGLE_STARTUP, "Start with Windows")
+    uri_flags = MF_STRING | (MF_CHECKED if uri_registered else 0)
+    user32.AppendMenuW(hmenu, uri_flags, CMD_REGISTER_URI, "Register fightcadelab:// Links")
+    user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+    user32.AppendMenuW(hmenu, MF_STRING, CMD_QUIT, "Quit Fightcade Lab")
+    return hmenu
 
 
 class _NOTIFYICONDATAW(ctypes.Structure):
@@ -251,8 +363,21 @@ class CompanionTrayController:
         self.logger.info("Auto-capture %s via tray menu", "paused" if new_paused else "resumed")
         return new_paused
 
-    def open_web_ui(self) -> None:
-        webbrowser.open(self.url)
+    def open_pair_browser(self) -> str:
+        """Mint a fresh single-use pairing code and open https://fightcadelab.com/pair?code=<code>."""
+        issued = issue_pairing_code(self.data_dir)
+        target = str(issued.get("pair_url") or f"{get_cloud_base_url().rstrip('/')}/")
+        webbrowser.open(target)
+        return target
+
+    def open_web_ui(self) -> str:
+        """Open https://fightcadelab.com/ (or /pair?code=<code> on first unpaired launch)."""
+        pairing = get_pairing_state(self.data_dir)
+        if not pairing.get("paired"):
+            return self.open_pair_browser()
+        target = f"{get_cloud_base_url().rstrip('/')}/"
+        webbrowser.open(target)
+        return target
 
     def open_activity_log(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,6 +392,8 @@ class CompanionTrayController:
         """Execute a tray menu command. Returns False when Quit was requested."""
         if cmd_id == CMD_OPEN:
             self.open_web_ui()
+        elif cmd_id == CMD_PAIR_BROWSER:
+            self.open_pair_browser()
         elif cmd_id == CMD_TOGGLE_WATCHER:
             self.toggle_watcher_pause()
         elif cmd_id == CMD_ACTIVITY_LOG:
@@ -295,8 +422,9 @@ class CompanionTrayController:
         user32 = ctypes.windll.user32
         shell32 = ctypes.windll.shell32
         kernel32 = ctypes.windll.kernel32
+        _configure_win32_tray_signatures(user32, shell32, kernel32)
 
-        WNDPROC = ctypes.WINFUNCTYPE(wintypes.LPARAM, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
         class WNDCLASSW(ctypes.Structure):
             _fields_ = [
@@ -316,28 +444,22 @@ class CompanionTrayController:
         hwnd_ref: list[int] = [0]
 
         def _show_menu(hwnd: int) -> None:
-            hmenu = user32.CreatePopupMenu()
-            user32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, "Open Fightcade Lab")
-            pause_label = "Resume Auto-Capture" if self.is_watcher_paused() else "Pause Auto-Capture"
-            user32.AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_WATCHER, pause_label)
-            user32.AppendMenuW(hmenu, MF_STRING, CMD_ACTIVITY_LOG, "Activity Log")
-            user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
-            startup_flags = MF_STRING | (MF_CHECKED if is_start_with_windows_enabled() else 0)
-            user32.AppendMenuW(hmenu, startup_flags, CMD_TOGGLE_STARTUP, "Start with Windows")
-            uri_flags = MF_STRING | (MF_CHECKED if is_uri_scheme_registered() else 0)
-            user32.AppendMenuW(hmenu, uri_flags, CMD_REGISTER_URI, "Register fightcadelab:// Links")
-            user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
-            user32.AppendMenuW(hmenu, MF_STRING, CMD_QUIT, "Quit Fightcade Lab")
-
+            hmenu = build_tray_popup_menu(
+                user32,
+                watcher_paused=self.is_watcher_paused(),
+                startup_enabled=is_start_with_windows_enabled(),
+                uri_registered=is_uri_scheme_registered(),
+            )
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
             user32.SetForegroundWindow(hwnd)
             user32.TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None)
+            user32.PostMessageW(hwnd, WM_NULL, 0, 0)
             user32.DestroyMenu(hmenu)
 
         def _wnd_proc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
             if msg == WM_TRAYICON:
-                if lparam == WM_LBUTTONDBLCLK:
+                if lparam in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
                     self.open_web_ui()
                 elif lparam == WM_RBUTTONUP:
                     _show_menu(hwnd)
@@ -361,7 +483,7 @@ class CompanionTrayController:
         wc.lpszClassName = cls_name
         user32.RegisterClassW(ctypes.byref(wc))
 
-        hwnd = user32.CreateWindowExW(0, cls_name, "Fightcade Lab Companion", 0, 0, 0, 0, 0, 0, 0, hinst, None)
+        hwnd = user32.CreateWindowExW(0, cls_name, "Fightcade Lab Companion", 0, 0, 0, 0, 0, None, None, hinst, None)
         hwnd_ref[0] = hwnd
 
         hicon, owns_icon = _load_tray_icon(user32)
@@ -372,7 +494,7 @@ class CompanionTrayController:
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         nid.uCallbackMessage = WM_TRAYICON
         nid.hIcon = hicon
-        nid.szTip = "Fightcade Lab Companion (127.0.0.1)"
+        nid.szTip = "Fightcade Lab Companion"
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
         msg_struct = wintypes.MSG()

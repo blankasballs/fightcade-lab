@@ -532,7 +532,7 @@ async function openSharedPlaylist(playlistId, opts = {}) {
   if (host) host.innerHTML = `<div class="card empty-card">Loading shared playlist...</div>`;
 
   try {
-    const res = await api(`/api/playlists/${encodeURIComponent(playlistId)}`);
+    const res = await api(`/api/playlists/${encodeURIComponent(playlistId)}`, { cloudOnly: true });
     state.sharedPlaylist = res.playlist;
     const first = (res.playlist.items || [])[0];
     state.sharedPerspective = first && Number(first.perspective) === 2 ? 2 : 1;

@@ -148,13 +148,13 @@ function renderPlaylistsManager() {
           <span>Active Focuses</span>
           <span class="pill ready mono">${activeFocuses.length}/3</span>
         </div>
-        <div class="pl-section-sub">Pinned playlists (max 3) — your current training priorities.</div>
+        <div class="pl-section-sub">Pinned playlists (max 3): your current training priorities.</div>
       </div>
-      <button class="sm" onclick="openGoalModal()" ${activeFocuses.length >= 3 ? `data-tip="Max 3 active focuses — graduate or unpin one first"` : ""}>+ Add Focus</button>
+      <button class="sm" onclick="openGoalModal()" ${activeFocuses.length >= 3 ? `data-tip="Max 3 active focuses. Graduate or unpin one first"` : ""}>+ Add Focus</button>
     </div>
     ${activeFocuses.length
       ? activeFocuses.map(p => _renderPlaylistManagerCardHtml(p, "focus")).join("")
-      : `<div class="card empty-inline">Pinned playlists (max 3) — your current training priorities. Pin any playlist with <strong>📌 Focus</strong> or click <strong>+ Add Focus</strong>.</div>`}
+      : `<div class="card empty-inline">Pinned playlists (max 3): your current training priorities. Pin any playlist with <strong>📌 Focus</strong> or click <strong>+ Add Focus</strong>.</div>`}
   `;
 
   const refSection = `
@@ -164,13 +164,13 @@ function renderPlaylistsManager() {
           <span>Playlists</span>
           <span class="pill mono">${refPlaylists.length}</span>
         </div>
-        <div class="pl-section-sub">All playlists — watch, practice in Takeover, or pin any as an Active Focus.</div>
+        <div class="pl-section-sub">All playlists: watch, practice in Takeover, or pin any as an Active Focus.</div>
       </div>
       <button class="sm" onclick="openPlaylistModal()">+ New Playlist</button>
     </div>
     ${refPlaylists.length
       ? refPlaylists.map(p => _renderPlaylistManagerCardHtml(p, "reference")).join("")
-      : `<div class="card empty-inline">All playlists — watch, practice in Takeover, or pin any as an Active Focus.</div>`}
+      : `<div class="card empty-inline">All playlists: watch, practice in Takeover, or pin any as an Active Focus.</div>`}
   `;
 
   const gradSection = graduatedFocuses.length
@@ -590,6 +590,7 @@ function closeWatchMode({ fromPopstate = false, consumeSentinel = false } = {}) 
   if (state.watchRaf) { cancelAnimationFrame(state.watchRaf); state.watchRaf = null; }
   const wv = document.getElementById("watchVideo");
   if (wv) { try { wv.pause(); wv.removeAttribute("src"); wv.load(); } catch (_) {} }
+  if (typeof revokeMediaBlob === "function") revokeMediaBlob("watch_clip");
   state.watchPlaylistId = null;
   state.watchAdhocItems = null;
   state.watchAdhocTitle = "";
@@ -1007,7 +1008,17 @@ async function mountWatchItem() {
     ? Math.max(0.25, (Number.isFinite(wv.duration) && wv.duration > 0) ? wv.duration : Number(it.clip_end_s ?? 2.0))
     : fixedEndS;
 
-  wv.src = it.video_url;
+  let resolvedWatchSrc = it.video_url;
+  if (typeof resolveMediaSrc === "function" && typeof isCompanionBound === "function" && isCompanionBound()) {
+    try {
+      resolvedWatchSrc = await resolveMediaSrc(it.video_url, "watch_clip");
+    } catch (err) {
+      toast("Failed to load local clip: " + err.message);
+      return;
+    }
+    if (state.watchPlaylistId !== pl.id || pl.items[state.watchIndex] !== it) return;
+  }
+  wv.src = resolvedWatchSrc;
   wv.playbackRate = state.watchRate || 1;
   wv.load();
 

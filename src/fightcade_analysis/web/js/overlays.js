@@ -81,7 +81,19 @@ async function _decodeOverlayPayload(resp) {
 async function fetchOverlayData(url) {
   if (!url) return null;
   if (state.overlayCache[url]) return state.overlayCache[url];
-  const resp = await fetch(url);
+  let fetchUrl = url;
+  const fetchOpts = {};
+  if (
+    typeof isCompanionBound === "function" &&
+    isCompanionBound() &&
+    typeof _isCompanionLocalMediaUrl === "function" &&
+    _isCompanionLocalMediaUrl(url)
+  ) {
+    fetchUrl = companionUrl(url);
+    const tok = typeof getCompanionToken === "function" ? getCompanionToken() : "";
+    if (tok) fetchOpts.headers = { "X-Fightcade-Lab-Token": tok };
+  }
+  const resp = await fetch(fetchUrl, fetchOpts);
   if (!resp.ok) throw new Error("HTTP " + resp.status);
   const data = await _decodeOverlayPayload(resp);
   data._p1Ev = buildInputEvents(data.frames || [], 0);

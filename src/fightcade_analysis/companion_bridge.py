@@ -151,6 +151,7 @@ def _load_pairing_store(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
         "local_token": f"fcl_{secrets.token_urlsafe(24)}",
         "paired_origins": [],
         "cloud_token": None,
+        "cloud_user_id": None,
         "paired_at": None,
     }
     _save_pairing_store(doc, data_dir)
@@ -177,10 +178,12 @@ def get_pairing_state(data_dir: Path = DEFAULT_DATA_DIR, *, include_token: bool 
     with _PAIRING_LOCK:
         doc = _load_pairing_store(data_dir)
     has_cloud = bool(str(doc.get("cloud_token") or "").strip())
+    cloud_uid = str(doc.get("cloud_user_id") or "").strip() or None
     out = {
         "install_id": doc["install_id"],
         "paired": bool(doc.get("paired_origins") or has_cloud),
         "has_cloud_token": has_cloud,
+        "cloud_user_id": cloud_uid,
         "cloud_base_url": get_cloud_base_url(),
         "paired_origins": list(doc.get("paired_origins") or []),
         "paired_at": doc.get("paired_at"),
@@ -244,6 +247,7 @@ def complete_pairing(
     origin: str | None = None,
     host_header: str | None = None,
     cloud_token: str | None = None,
+    cloud_user_id: str | None = None,
     data_dir: Path = DEFAULT_DATA_DIR,
 ) -> dict[str, Any]:
     """Exchange a valid one-time pairing code for the local Companion pairing token."""
@@ -268,6 +272,9 @@ def complete_pairing(
         doc["paired_origins"] = origins
         if cloud_token and str(cloud_token).strip():
             doc["cloud_token"] = str(cloud_token).strip()
+        if cloud_user_id is not None:
+            clean_uid = str(cloud_user_id).strip()[:128] or None
+            doc["cloud_user_id"] = clean_uid
         doc["paired_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         _save_pairing_store(doc, data_dir)
         return {
@@ -275,6 +282,7 @@ def complete_pairing(
             "install_id": doc["install_id"],
             "token": doc["local_token"],
             "paired_origins": origins,
+            "cloud_user_id": doc.get("cloud_user_id"),
             "paired_at": doc["paired_at"],
         }
 
@@ -286,6 +294,7 @@ def revoke_pairing(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
         doc["local_token"] = f"fcl_{secrets.token_urlsafe(24)}"
         doc["paired_origins"] = []
         doc["cloud_token"] = None
+        doc["cloud_user_id"] = None
         doc["paired_at"] = None
         _PENDING_PAIR_CODES.clear()
         _save_pairing_store(doc, data_dir)

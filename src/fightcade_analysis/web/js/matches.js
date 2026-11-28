@@ -70,23 +70,38 @@ function renderHostedByocFunnel(isSignedIn) {
   const signInBtn = !isSignedIn
     ? `<a class="btn-link primary sm" href="/api/auth/discord/start?next=%2F%23matches">Sign in with Discord</a>`
     : "";
+  const reachable = Boolean(isSignedIn && state.companionBridge && state.companionBridge.reachable);
+  const mismatch = Boolean(isSignedIn && state.companionAccountMismatch);
+  const displayName = (state.auth && state.auth.user && state.auth.user.discord_username) || "this account";
+  const connectBtn = mismatch
+    ? `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`
+    : (reachable
+      ? `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`
+      : "");
+  const offlineHint = (isSignedIn && !reachable)
+    ? `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`
+    : (reachable
+      ? `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`
+      : "");
   host.innerHTML = `
     <div class="card byoc-funnel-card">
-      <div class="hero-eyebrow"><span class="dot"></span><span>MOBILE REPLAY SYNC (OPTIONAL · FREE)</span></div>
+      <div class="hero-eyebrow"><span class="dot"></span><span>MOBILE REPLAY SYNC (OPTIONAL)</span></div>
       <h2 class="byoc-funnel-title">Watch your full matches on mobile</h2>
       <p class="byoc-funnel-copy">
-        Full 60fps sets live on your PC by default, not on Fightcade Lab servers. Connect your own free Cloudflare R2 bucket (10 GB free, $0 video streaming) in the Windows Companion to review your recent sets right here from any phone, even when your PC is off.
+        Full 60fps sets live on your PC by default, not on Fightcade Lab servers. Connect your own personal cloud storage bucket in the Windows Companion to review your recent sets right here from any phone or browser.
       </p>
       <ol class="byoc-steps">
-        <li>Install and pair the free Windows Companion on your PC.</li>
-        <li>Open <strong>Desktop Companion -&gt; Mobile Replay Sync (R2)</strong> and connect your bucket.</li>
+        <li>Install and connect the free Windows Companion on your PC.</li>
+        <li>Open <strong>Desktop Companion -&gt; Mobile Replay Sync</strong> and connect your storage bucket.</li>
         <li>Finish a Fightcade set and it appears right here automatically.</li>
       </ol>
       <div class="row" style="gap:8px; margin-top:14px;">
         ${signInBtn}
+        ${connectBtn}
         <button type="button" class="sm" onclick="openAboutExplainer()">How this stays free →</button>
-        <a class="btn-link ${isSignedIn ? "primary " : ""}sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>
+        <a class="btn-link ${(isSignedIn && !connectBtn) ? "primary " : ""}sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>
       </div>
+      ${offlineHint}
     </div>
   `;
 }
@@ -112,8 +127,9 @@ function _syncMatchesFilterChrome(hostedConnected) {
 async function loadMatches() {
   const filterCard = document.getElementById("matchesFilterCard")
     || (typeof document !== "undefined" && document.querySelector ? document.querySelector("#viewMatches > .card") : null);
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
 
-  if (isHostedMode()) {
+  if (!localWorkbench) {
     if (!state.auth.authenticated) {
       if (filterCard) filterCard.classList.add("hidden");
       state.matches = [];
@@ -194,7 +210,8 @@ async function loadMatches() {
 }
 
 async function refreshFromFightcade(loadOlder = false) {
-  if (isHostedMode()) return;
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (!localWorkbench) return;
   const userEl = document.getElementById("usernameInput");
   const u = ((userEl && userEl.value) || state.username || DEFAULT_USER).trim();
   if (!u) return;
@@ -272,9 +289,10 @@ function renderMatchList() {
     : "Tap Refresh to pull Fightcade history";
 
   const host = document.getElementById("matchList");
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   if (!state.matches.length) {
-    if (isHostedMode() && state.hostedByocConnected) {
-      const bucketLabel = state.hostedByocBucket || "your R2 bucket";
+    if (!localWorkbench && state.hostedByocConnected) {
+      const bucketLabel = state.hostedByocBucket || "your storage bucket";
       host.innerHTML = `<div class="card empty-card">Connected to <strong>${esc(bucketLabel)}</strong>. Finish a match on your PC or click <strong>Sync Recent Sets</strong> in the Windows Companion.</div>`;
     } else {
       host.innerHTML = `<div class="card empty-card">No matches in this filter. Tap <strong>Refresh</strong> to sync from Fightcade.</div>`;
@@ -282,7 +300,7 @@ function renderMatchList() {
     return;
   }
 
-  const localByoc = (!isHostedMode() && state.capabilities && state.capabilities.byoc) ? state.capabilities.byoc : null;
+  const localByoc = (localWorkbench && state.capabilities && state.capabilities.byoc) ? state.capabilities.byoc : null;
   const syncedSet = new Set((localByoc && Array.isArray(localByoc.synced_quark_ids)) ? localByoc.synced_quark_ids : []);
 
   host.innerHTML = state.matches.map(m => {
@@ -301,8 +319,8 @@ function renderMatchList() {
     let byocBadge = "";
     if (localByoc && localByoc.connected && m.status === "ready") {
       byocBadge = syncedSet.has(m.quark_id)
-        ? `<span class="pill cached" data-tip="Synced to your Cloudflare R2 bucket for mobile review">☁ Synced</span>`
-        : `<button type="button" class="pill" style="cursor:pointer;" data-tip="Upload this set to your Cloudflare R2 bucket for mobile review" onclick="triggerByocSyncNow(${escJsAttr(m.quark_id)}, this)">☁ Sync</button>`;
+        ? `<span class="pill cached" data-tip="Synced to your cloud storage bucket for mobile review">☁ Synced</span>`
+        : `<button type="button" class="pill" style="cursor:pointer;" data-tip="Upload this set to your cloud storage bucket for mobile review" onclick="triggerByocSyncNow(${escJsAttr(m.quark_id)}, this)">☁ Sync</button>`;
     }
 
     let aiPill = "";

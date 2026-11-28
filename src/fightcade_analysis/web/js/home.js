@@ -40,7 +40,8 @@ function renderHomeWorkbench() {
 
   // ---- SECTION 1: LATEST MATCH HERO & FIRST-RUN WIZARD ----
   let heroHtml = "";
-  if (isHostedMode() && (!state.auth.authenticated || !latest)) {
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (isHostedMode() && (!state.auth.authenticated || (!localWorkbench && !latest))) {
     const releasesHref = esc(safeHref(`${GITHUB_REPO_URL}/releases`));
     if (!state.auth.authenticated) {
       heroHtml = `
@@ -66,19 +67,26 @@ function renderHomeWorkbench() {
     }
 
     const displayName = (state.auth.user && state.auth.user.discord_username) || d.username || "Player";
-    const companionReady = Boolean(
-      state.companionConnected ||
-      (state.companionBridge && state.companionBridge.connected) ||
-      (state.capabilities && state.capabilities.companion_paired)
-    );
-    const companionCta = !companionReady
-      ? `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Get Windows Companion →</a>`
-      : "";
+    const reachable = Boolean(state.companionBridge && state.companionBridge.reachable);
+    const mismatch = Boolean(state.companionAccountMismatch);
     const clipsCta = Number(pulse.notes_total || 0) > 0
       ? `<button class="sm" onclick="navigateTo('notes')">Open My Shared Clips →</button>`
       : "";
-    const byocSetupCta = `<button class="sm" onclick="navigateTo('matches')">Set up mobile replay sync (free) →</button>`;
-    const hostedActions = `<div class="hero-actions">${companionCta}${byocSetupCta}${clipsCta}</div>`;
+    const byocSetupCta = `<button class="sm" onclick="navigateTo('matches')">Set up mobile replay sync →</button>`;
+
+    let companionCta = "";
+    let companionHint = "";
+    if (mismatch) {
+      companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`;
+      companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+    } else if (reachable) {
+      companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
+      companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+    } else {
+      companionCta = `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>`;
+      companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;
+    }
+    const hostedActions = `<div class="hero-actions">${companionCta}${byocSetupCta}${clipsCta}</div>${companionHint}`;
 
     heroHtml = `
       <div class="hero-card">
@@ -86,7 +94,7 @@ function renderHomeWorkbench() {
           <div>
             <div class="hero-eyebrow"><span class="dot"></span><span>FIGHTCADE LAB · CLOUD</span></div>
             <div class="hero-headline" style="font-size:22px;">Welcome back, ${esc(displayName)}</div>
-            <div class="hero-meta">Full-match Replay Studio and Takeover run locally on your PC. Your shared moments, playlists, and coaching replies stay accessible here on any device.</div>
+            <div class="hero-meta">Connect the Windows Companion to review full local matches and launch Replay Takeover right here. Your shared moments, playlists, and coaching replies stay accessible on any device.</div>
             ${hostedActions}
           </div>
           <div class="hero-welcome-art">
@@ -99,17 +107,22 @@ function renderHomeWorkbench() {
     const env = (state.capabilities && state.capabilities.environment) || {};
     const checkBadge = (ok, label) =>
       `<span class="pill ${ok ? "ready" : "unproc"}">${ok ? "✓" : "○"} ${esc(label)}</span>`;
+    const isDirectLocal = !isHostedMode();
     const missingFast = env.fbneo_found && env.fast_fbneo_found === false;
     const missingFfmpeg = env.ffmpeg_found === false;
-    const installFastBtn = missingFast
+    const installFastBtn = (isDirectLocal && missingFast)
       ? `<button id="btnHomeInstallFastFbneo" type="button" class="sm primary" onclick="installExternalToolFromUi('install_fast_fbneo', this)">Download Fast Capture Engine</button>`
       : "";
-    const installFfmpegBtn = missingFfmpeg
+    const installFfmpegBtn = (isDirectLocal && missingFfmpeg)
       ? `<button id="btnHomeInstallFfmpeg" type="button" class="sm primary" onclick="installExternalToolFromUi('install_ffmpeg', this)">Download FFmpeg</button>`
       : "";
-    const registerUriBtn = env.uri_scheme_registered === false
+    const registerUriBtn = (isDirectLocal && env.uri_scheme_registered === false)
       ? `<button class="sm" onclick="registerCompanionUriFromUi()">⚡ Register fightcadelab:// Links</button>`
       : "";
+    const pairBtn = isDirectLocal
+      ? `<button class="sm" onclick="pairLocalCompanionWithBrowser()">🔗 Pair with Browser</button>`
+      : "";
+    const extraBtnsHtml = [installFastBtn, installFfmpegBtn, registerUriBtn, pairBtn].filter(Boolean).join("");
     const wizardChecks = `
         <div class="row" style="gap:6px; margin:8px 0 12px;">
           ${checkBadge(env.fbneo_found, "Fightcade FBNeo")}
@@ -117,13 +130,8 @@ function renderHomeWorkbench() {
           ${missingFast ? checkBadge(false, "Fast Capture Engine") : ""}
           ${missingFfmpeg ? checkBadge(false, "FFmpeg") : ""}
         </div>
-        <div class="row" style="gap:8px; margin-bottom:6px;">
-          ${installFastBtn}
-          ${installFfmpegBtn}
-          ${registerUriBtn}
-          <button class="sm" onclick="pairLocalCompanionWithBrowser()">🔗 Pair with Browser</button>
-        </div>
-        <div style="font-size:11.5px; color:var(--muted); margin-bottom:12px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+        ${extraBtnsHtml ? `<div class="row" style="gap:8px; margin-bottom:6px;">${extraBtnsHtml}</div>` : ""}
+        ${isDirectLocal ? `<div style="font-size:11.5px; color:var(--muted); margin-bottom:12px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>` : ""}
       `;
     heroHtml = `
       <div class="hero-card">
@@ -182,8 +190,17 @@ function renderHomeWorkbench() {
       aiCta = `<button class="cta-sec" onclick="triggerMatchBreakdown(${escJsAttr(latest.quark_id)}, ${Number(latest.perspective || 1)})">✨ AI Breakdown</button>`;
     }
 
+    const needsBlobHero = Boolean(
+      latest.preview_video_url &&
+      typeof isCompanionBound === "function" &&
+      isCompanionBound() &&
+      typeof _isCompanionLocalMediaUrl === "function" &&
+      _isCompanionLocalMediaUrl(latest.preview_video_url)
+    );
     const previewInner = latest.preview_video_url
-      ? `<video muted preload="metadata" playsinline src="${esc(safeHref(latest.preview_video_url))}#t=2.5"></video>`
+      ? (needsBlobHero
+        ? `<video id="homeHeroPreviewVideo" muted preload="metadata" playsinline></video>`
+        : `<video id="homeHeroPreviewVideo" muted preload="metadata" playsinline src="${esc(safeHref(latest.preview_video_url))}#t=2.5"></video>`)
       : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;">${latest.status === "ready" ? "4:3 Ready" : "Process to render 60fps"}</div>`;
 
     const recentPills = recent.map(m => {
@@ -274,7 +291,7 @@ function renderHomeWorkbench() {
           </div>
         `;
       }).join("")
-    : `<div class="empty-inline">Pinned playlists (max 3) — your current training priorities.<br/><button class="sm primary" style="margin-top:10px;" onclick="openGoalModal()">+ Add First Focus</button></div>`;
+    : `<div class="empty-inline">Pinned playlists (max 3): your current training priorities.<br/><button class="sm primary" style="margin-top:10px;" onclick="openGoalModal()">+ Add First Focus</button></div>`;
 
   const plBody = pls.length
     ? pls.map(p => {
@@ -290,12 +307,12 @@ function renderHomeWorkbench() {
             </div>
             <div class="row" style="gap:5px; flex-wrap:nowrap;">
               <button class="sm" data-tip="Open looping study reel with toggleable overlays" onclick="openWatchMode(${escJsAttr(p.id)})" ${cnt === 0 ? "disabled" : ""}>Watch</button>
-              <button class="sm ghost pl-focus-btn" data-tip="${atGoalCap ? "Max 3 active focuses — graduate or unpin one first" : "Pin as an Active Focus"}" onclick="promotePlaylistToFocus(${escJsAttr(p.id)})">📌 Focus</button>
+              <button class="sm ghost pl-focus-btn" data-tip="${atGoalCap ? "Max 3 active focuses: graduate or unpin one first" : "Pin as an Active Focus"}" onclick="promotePlaylistToFocus(${escJsAttr(p.id)})">📌 Focus</button>
             </div>
           </div>
         `;
       }).join("")
-    : `<div class="empty-inline">All playlists — watch, practice in Takeover, or pin any as an Active Focus.<br/><button class="sm primary" style="margin-top:10px;" onclick="openPlaylistModal()">+ New Playlist</button></div>`;
+    : `<div class="empty-inline">All playlists: watch, practice in Takeover, or pin any as an Active Focus.<br/><button class="sm primary" style="margin-top:10px;" onclick="openPlaylistModal()">+ New Playlist</button></div>`;
 
   // ---- SECTION 3: COMPACT BOTTOM PULSE STRIP ----
   const notesSummary = `${pulse.notes_total || 0} saved moments across ${pulse.matchups_count || 0} matchups`;
@@ -315,9 +332,9 @@ function renderHomeWorkbench() {
               <span>Active Focuses</span>
               <span class="pill ready mono">${activeGoals.length}/${fg.max_active || 3}</span>
             </div>
-            <div class="wb-card-sub">Pinned playlists (max 3) — your current training priorities.</div>
+            <div class="wb-card-sub">Pinned playlists (max 3): your current training priorities.</div>
           </div>
-          <button class="sm" style="border-color:rgba(56,189,248,0.5); color:var(--accent-fg);" onclick="openGoalModal()" data-tip="${atGoalCap ? "Max 3 active focuses — graduate or unpin one first" : "Add a new Active Focus (max 3 active)"}">+ Add Focus</button>
+          <button class="sm" style="border-color:rgba(56,189,248,0.5); color:var(--accent-fg);" onclick="openGoalModal()" data-tip="${atGoalCap ? "Max 3 active focuses: graduate or unpin one first" : "Add a new Active Focus (max 3 active)"}">+ Add Focus</button>
         </div>
         <div>${goalsBody}</div>
         <div class="wb-card-footer">
@@ -330,7 +347,7 @@ function renderHomeWorkbench() {
         <div class="wb-card-head">
           <div>
             <div class="wb-card-title">Playlists</div>
-            <div class="wb-card-sub">All playlists — watch, practice in Takeover, or pin any as an Active Focus.</div>
+            <div class="wb-card-sub">All playlists: watch, practice in Takeover, or pin any as an Active Focus.</div>
           </div>
           <button class="sm" data-tip="Create a new playlist" onclick="openPlaylistModal()">+ New Playlist</button>
         </div>
@@ -362,6 +379,25 @@ function renderHomeWorkbench() {
       </div>` : ""}
     </div>
   `;
+
+  if (
+    latest &&
+    latest.preview_video_url &&
+    typeof isCompanionBound === "function" &&
+    isCompanionBound() &&
+    typeof _isCompanionLocalMediaUrl === "function" &&
+    _isCompanionLocalMediaUrl(latest.preview_video_url) &&
+    typeof resolveMediaSrc === "function"
+  ) {
+    const targetRaw = latest.preview_video_url;
+    resolveMediaSrc(`${targetRaw}#t=2.5`, "home_hero").then(blobSrc => {
+      const hv = document.getElementById("homeHeroPreviewVideo");
+      if (hv && blobSrc) {
+        hv.src = blobSrc;
+        hv.load();
+      }
+    }).catch(() => {});
+  }
 }
 
 async function homeFirstRunRefresh() {

@@ -155,7 +155,8 @@ _QUEUE_ITEM_API_RE = re.compile(r"^/api/queue/([A-Za-z0-9_-]{3,128})$")
 _GOAL_ITEM_API_RE = re.compile(r"^/api/focus-goals/([A-Za-z0-9_-]{3,128})$")
 _PLAYLIST_ITEM_API_RE = re.compile(r"^/api/playlists/([A-Za-z0-9_-]{3,128})$")
 _PLAYLIST_ITEMS_API_RE = re.compile(r"^/api/playlists/([A-Za-z0-9_-]{3,128})/items$")
-_PLAYLIST_DRILLS_API_RE = re.compile(r"^/api/playlists/([A-Za-z0-9_-]{3,128})/ensure-drills$")
+_PLAYLIST_ITEM_DELETE_API_RE = re.compile(r"^/api/playlists/([A-Za-z0-9_-]{3,128})/items/([A-Za-z0-9_-]{2,128})$")
+_PLAYLIST_DRILLS_API_RE = re.compile(r"^/api/playlists/([A-Za-z0-9_-]{3,128})/(?:ensure-drills|prepare-drills)$")
 _INSIGHT_ITEM_API_RE = re.compile(r"^/api/insights/([A-Za-z0-9_.-]{3,160})$")
 _REPORT_HTML_RE = re.compile(r"^/reports/([A-Za-z0-9_.-]{3,160})\.html$")
 _SHARED_MOMENT_PAGE_RE = re.compile(r"^/m/([A-Za-z0-9_-]{3,128})/?$")
@@ -165,7 +166,49 @@ RELOAD_EXIT_CODE = 75
 RELOAD_TRIGGER_FILENAME = ".reload"
 
 _LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
-_PUBLIC_CROSS_ORIGIN_GET_PATHS = frozenset({"/api/status", "/api/capabilities", "/api/companion/ping"})
+_PUBLIC_CROSS_ORIGIN_GET_PATHS = frozenset({"/api/companion/ping"})
+_CROSS_ORIGIN_GET_EXACT = frozenset(
+    {
+        "/api/status",
+        "/api/capabilities",
+        "/api/onboarding",
+        "/api/home",
+        "/api/matches",
+        "/api/jobs",
+        "/api/annotations",
+        "/api/set-notes",
+        "/api/notes",
+        "/api/playlists",
+        "/api/focus-goals",
+        "/api/queue",
+        "/api/settings",
+        "/api/byoc/status",
+    }
+)
+_CROSS_ORIGIN_MEDIA_PREFIXES = ("/replays/", "/responses/", "/clips/")
+_CROSS_ORIGIN_POST_EXACT = frozenset(
+    {
+        "/api/companion/pair",
+        "/api/companion/unpair",
+        "/api/watcher/pause",
+        "/api/onboarding",
+        "/api/matches/refresh",
+        "/api/matches/process",
+        "/api/annotations",
+        "/api/set-notes",
+        "/api/focus-goals",
+        "/api/playlists",
+        "/api/takeover",
+        "/api/share/prepare",
+        "/api/share/publish",
+        "/api/share/rotate",
+        "/api/share/revoke",
+        "/api/byoc/connect",
+        "/api/byoc/sync",
+    }
+)
+_CROSS_ORIGIN_PATCH_EXACT = frozenset({"/api/settings", "/api/byoc/settings"})
+_CROSS_ORIGIN_DELETE_EXACT = frozenset({"/api/byoc/config"})
 _HTML_CSP = (
     "default-src 'self'; "
     "img-src 'self' data: blob: https://cdn.discordapp.com; "
@@ -373,6 +416,7 @@ def compute_capabilities(
         "pro_corpus_enabled": pro_corpus_enabled,
         "companion_paired": bool(pairing_st.get("paired", False)),
         "has_cloud_token": bool(pairing_st.get("has_cloud_token", False)),
+        "cloud_user_id": pairing_st.get("cloud_user_id"),
         "cloud_base_url": str(pairing_st.get("cloud_base_url") or get_cloud_base_url()),
         "byoc": {
             "connected": bool(byoc_st.get("connected", False)),
@@ -552,6 +596,7 @@ def make_handler(
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", cache_control)
             self._send_security_headers(is_html=content_type.lower().startswith("text/html"))
+            self._send_pna_cors_headers()
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if self.command != "HEAD":
@@ -587,16 +632,88 @@ def make_handler(
             origin_netloc = urlsplit(origin.strip()).netloc.lower()
             return bool(host) and origin_netloc == host
 
-        def _is_authorized_cross_origin(self, req_path: str) -> bool:
+        def _reject_untrusted_origin(self, *, drain_body: bool = False) -> bool:
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            if origin and not is_allowed_companion_origin(origin, host):
+                if drain_body:
+                    self._drain_small_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Origin not allowed"}, close_conn=True)
+                return True
+            return False
+
+        def _is_cross_origin_endpoint_allowed(self, method: str, req_path: str) -> bool:
+            m = method.upper()
+            if m in ("GET", "HEAD"):
+                if req_path in _CROSS_ORIGIN_GET_EXACT:
+                    return True
+                if _REPLAY_MANIFEST_API_RE.match(req_path):
+                    return True
+                if req_path.startswith(_CROSS_ORIGIN_MEDIA_PREFIXES):
+                    return True
+                return False
+            if m == "POST":
+                if req_path in _CROSS_ORIGIN_POST_EXACT:
+                    return True
+                if (
+                    _REPLAY_OVERLAYS_API_RE.match(req_path)
+                    or _PLAYLIST_ITEMS_API_RE.match(req_path)
+                    or _PLAYLIST_DRILLS_API_RE.match(req_path)
+                ):
+                    return True
+                return False
+            if m == "PATCH":
+                if req_path in _CROSS_ORIGIN_PATCH_EXACT:
+                    return True
+                if (
+                    _ANN_ITEM_API_RE.match(req_path)
+                    or _QUEUE_ITEM_API_RE.match(req_path)
+                    or _GOAL_ITEM_API_RE.match(req_path)
+                    or _PLAYLIST_ITEM_API_RE.match(req_path)
+                ):
+                    return True
+                return False
+            if m == "DELETE":
+                if req_path in _CROSS_ORIGIN_DELETE_EXACT:
+                    return True
+                if (
+                    _ANN_ITEM_API_RE.match(req_path)
+                    or _GOAL_ITEM_API_RE.match(req_path)
+                    or _PLAYLIST_ITEM_API_RE.match(req_path)
+                    or _PLAYLIST_ITEM_DELETE_API_RE.match(req_path)
+                ):
+                    return True
+                return False
+            return False
+
+        def _is_authorized_cross_origin(self, req_path: str, *, method: str = "POST") -> bool:
             origin = self.headers.get("Origin")
             host = self.headers.get("Host")
             if not is_cross_origin_allowed_web(origin, host):
                 return False
+            if not self._is_cross_origin_endpoint_allowed(method, req_path):
+                return False
             # `POST /api/companion/pair` authenticates via one-time pairing code inside JSON body
-            if req_path == "/api/companion/pair":
+            if method.upper() == "POST" and req_path == "/api/companion/pair":
                 return True
             tok = extract_bearer_or_header_token(self.headers)
             return verify_pairing_token(tok, data_dir=data_root)
+
+        def _is_authorized_workbench_request(self, method: str, req_path: str) -> tuple[bool, HTTPStatus, str]:
+            if self._is_same_origin():
+                return True, HTTPStatus.OK, ""
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            if not is_cross_origin_allowed_web(origin, host):
+                return False, HTTPStatus.FORBIDDEN, "Origin not allowed"
+            if not self._is_cross_origin_endpoint_allowed(method, req_path):
+                return False, HTTPStatus.FORBIDDEN, "Endpoint is local-only"
+            if method.upper() == "POST" and req_path == "/api/companion/pair":
+                return True, HTTPStatus.OK, ""
+            tok = extract_bearer_or_header_token(self.headers)
+            if verify_pairing_token(tok, data_dir=data_root):
+                return True, HTTPStatus.OK, ""
+            return False, HTTPStatus.UNAUTHORIZED, "Missing or invalid Companion pairing token"
 
         def _drain_small_body(self) -> None:
             try:
@@ -606,10 +723,11 @@ def make_handler(
             except Exception:  # noqa: BLE001
                 pass
 
-        def _read_json_body(self, *, req_path: str = "") -> dict[str, Any] | None:
-            if not self._is_same_origin() and not self._is_authorized_cross_origin(req_path):
+        def _read_json_body(self, *, req_path: str = "", method: str = "POST") -> dict[str, Any] | None:
+            auth_ok, auth_status, auth_err = self._is_authorized_workbench_request(method, req_path)
+            if not auth_ok:
                 self._drain_small_body()
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin API request blocked (pair Companion first)"}, close_conn=True)
+                self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
                 return None
 
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -751,25 +869,19 @@ def make_handler(
             if not self._is_valid_host():
                 self._reject_bad_host()
                 return
+            if self._reject_untrusted_origin():
+                return
 
             parsed = urlsplit(self.path)
             req_path = unquote(parsed.path)
             qs = parse_qs(parsed.query)
 
-            # Cross-origin GET/HEAD token guard: protect all private /api/* & local media routes
-            # while leaving only discovery pings (/api/status, /api/capabilities, /api/companion/ping) readable.
-            if not self._is_same_origin():
-                is_private_get = (
-                    (req_path.startswith("/api/") and req_path not in _PUBLIC_CROSS_ORIGIN_GET_PATHS)
-                    or req_path in ("/reports", "/reports/")
-                    or req_path.startswith(("/replays/", "/clips/", "/reports/", "/share_exports/", "/responses/"))
-                )
-                if is_private_get and not self._is_authorized_cross_origin(req_path):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Cross-origin GET request blocked (pair Companion first)"},
-                        close_conn=True,
-                    )
+            # Cross-origin GET/HEAD guard: ONLY `/api/companion/ping` is readable without a pairing token.
+            # All other allowlisted workbench APIs & local media routes strictly require `X-Fightcade-Lab-Token`.
+            if not self._is_same_origin() and req_path not in _PUBLIC_CROSS_ORIGIN_GET_PATHS:
+                auth_ok, auth_status, auth_err = self._is_authorized_workbench_request("GET", req_path)
+                if not auth_ok:
+                    self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
                     return
 
             # Unified Fightcade Lab App Shell at `/` (with `/review` & `/mobile` seamless aliases)
@@ -834,15 +946,17 @@ def make_handler(
                     HTTPStatus.OK,
                     {
                         "ok": True,
+                        "service": "fightcade-lab-companion",
                         "mode": "local_companion",
-                        "companion_version": "0.1.0",
+                        "version": "0.1.2",
+                        "companion_version": "0.1.2",
                         "install_id": pairing["install_id"],
                         "paired": pairing["paired"],
                         "has_cloud_token": bool(pairing.get("has_cloud_token", False)),
+                        "cloud_user_id": pairing.get("cloud_user_id"),
                         "cloud_base_url": pairing.get("cloud_base_url") or get_cloud_base_url(),
                         "token_valid": tok_ok,
-                        "can_takeover": bool(get_caps().get("can_takeover")),
-                        "uri_scheme_registered": is_uri_scheme_registered(),
+                        "pro_corpus_enabled": _is_pro_corpus_allowed(),
                     },
                 )
                 return
@@ -1196,6 +1310,8 @@ def make_handler(
             if not self._is_valid_host():
                 self._reject_bad_host(drain_body=True)
                 return
+            if self._reject_untrusted_origin(drain_body=True):
+                return
             req_path = unquote(urlsplit(self.path).path)
             m_ov = _REPLAY_OVERLAYS_API_RE.match(req_path)
             m_pl_items = _PLAYLIST_ITEMS_API_RE.match(req_path)
@@ -1254,12 +1370,14 @@ def make_handler(
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Untrusted pairing origin"})
                     return
                 cloud_tok = str(payload.get("cloud_token") or "").strip() or None
+                cloud_uid = str(payload.get("cloud_user_id") or "").strip() or None
                 try:
                     res = complete_pairing(
                         code,
                         origin=origin,
                         host_header=host,
                         cloud_token=cloud_tok,
+                        cloud_user_id=cloud_uid,
                         data_dir=data_root,
                     )
                 except ValueError as exc:
@@ -1269,26 +1387,24 @@ def make_handler(
                 return
 
             if req_path == "/api/companion/unpair":
-                if not self._is_same_origin():
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Unpair must be invoked locally"})
-                    return
                 self._send_json(HTTPStatus.OK, revoke_pairing(data_root))
                 return
 
             if req_path == "/api/watcher/pause":
-                if not self._is_same_origin():
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Watcher pause must be invoked locally"})
-                    return
                 paused = bool(payload.get("paused", not watcher.is_paused()))
                 st = watcher.set_paused(paused)
                 self._send_json(HTTPStatus.OK, {"ok": True, "watcher": st})
                 return
 
             if req_path == "/api/onboarding":
-                if not self._is_same_origin():
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Onboarding must be invoked locally"})
-                    return
                 action = str(payload.get("action") or "save").strip().lower()
+                if action in ("register_uri", "install_fast_fbneo", "install_ffmpeg"):
+                    if not self._is_same_origin():
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"ok": False, "error": f"Onboarding action '{action}' must be invoked locally"},
+                        )
+                        return
                 if action == "register_uri":
                     res = register_uri_scheme()
                     self._send_json(HTTPStatus.OK, {"ok": bool(res.get("ok")), "uri": res, "onboarding": get_onboarding_status(data_root)})
@@ -1371,7 +1487,7 @@ def make_handler(
                         return
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
-                        {"ok": False, "code": reason or "byoc_not_connected", "error": "BYOC Cloudflare R2 is not configured yet."},
+                        {"ok": False, "code": reason or "byoc_not_connected", "error": "Mobile Replay Sync cloud storage is not configured yet."},
                     )
                     return
                 self._send_json(HTTPStatus.OK, {**res, "status": get_byoc_status(data_root)})
@@ -1858,9 +1974,11 @@ def make_handler(
             if not self._is_valid_host():
                 self._reject_bad_host(drain_body=True)
                 return
+            if self._reject_untrusted_origin(drain_body=True):
+                return
             req_path = unquote(urlsplit(self.path).path)
             if req_path == "/api/byoc/settings":
-                payload = self._read_json_body(req_path=req_path)
+                payload = self._read_json_body(req_path=req_path, method="PATCH")
                 if payload is None:
                     return
                 try:
@@ -1882,7 +2000,7 @@ def make_handler(
                 return
 
             if req_path == "/api/settings":
-                payload = self._read_json_body(req_path=req_path)
+                payload = self._read_json_body(req_path=req_path, method="PATCH")
                 if payload is None:
                     return
                 updates: dict[str, Any] = {}
@@ -1923,7 +2041,7 @@ def make_handler(
             if not m_ann and not m_q and not m_goal and not m_pl:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown PATCH endpoint"}, close_conn=True)
                 return
-            payload = self._read_json_body(req_path=req_path)
+            payload = self._read_json_body(req_path=req_path, method="PATCH")
             if payload is None:
                 return
 
@@ -1987,21 +2105,34 @@ def make_handler(
             if not self._is_valid_host():
                 self._reject_bad_host()
                 return
+            if self._reject_untrusted_origin():
+                return
             req_path = unquote(urlsplit(self.path).path)
+            auth_ok, auth_status, auth_err = self._is_authorized_workbench_request("DELETE", req_path)
+            if not auth_ok:
+                self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
+                return
             if req_path == "/api/byoc/config":
-                if not self._is_same_origin():
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin API request blocked"}, close_conn=True)
-                    return
                 self._send_json(HTTPStatus.OK, disconnect_byoc(data_dir=data_root))
+                return
+            m_pl_item_del = _PLAYLIST_ITEM_DELETE_API_RE.match(req_path)
+            if m_pl_item_del:
+                pl_id, item_id = m_pl_item_del.group(1), m_pl_item_del.group(2)
+                try:
+                    updated_pl = mutate_playlist_items(pl_id, {"action": "remove", "item_id": item_id}, data_dir=data_root)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                if updated_pl is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Playlist '{pl_id}' not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "playlist": updated_pl})
                 return
             m_ann = _ANN_ITEM_API_RE.match(req_path)
             m_goal = _GOAL_ITEM_API_RE.match(req_path)
             m_pl = _PLAYLIST_ITEM_API_RE.match(req_path)
             if not m_ann and not m_goal and not m_pl:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown DELETE endpoint"}, close_conn=True)
-                return
-            if not self._is_same_origin():
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cross-origin API request blocked"}, close_conn=True)
                 return
 
             if m_goal:

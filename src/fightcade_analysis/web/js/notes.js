@@ -452,6 +452,13 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
 
   // Collapsed Desktop-Only Clip Thumbnail
   const spanS = Math.max(0.2, (n.clip_end_s ?? 0) - (n.clip_start_s ?? 0)).toFixed(1);
+  const needsBlobThumb = Boolean(
+    n.video_url &&
+    typeof isCompanionBound === "function" &&
+    isCompanionBound() &&
+    typeof _isCompanionLocalMediaUrl === "function" &&
+    _isCompanionLocalMediaUrl(n.video_url)
+  );
   let thumbHtml = "";
   if (!isPreviewOpen && n.has_video && n.video_url && !isMobileMode()) {
     const rawThumbT = isResp ? 0 : Number(n.anchor_s ?? n.clip_start_s ?? 0);
@@ -459,7 +466,7 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
     const thumbSrc = isResp ? safeHref(n.video_url) : `${safeHref(n.video_url)}#t=${thumbT}`;
     thumbHtml = `
       <div class="hub-thumb-wrap" data-tip="Click to expand looping clip preview" onclick="toggleNotePreview(${escJsAttr(n.id)})">
-        <video muted preload="metadata" playsinline src="${esc(thumbSrc)}"></video>
+        ${needsBlobThumb ? `<div style="width:100%;height:100%;background:rgba(15,23,42,0.85);"></div>` : `<video muted preload="metadata" playsinline src="${esc(thumbSrc)}"></video>`}
         <div class="hub-thumb-overlay">
           <div class="hub-thumb-play">▶</div>
         </div>
@@ -473,7 +480,7 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
   if (isPreviewOpen) {
     previewHtml = `
       <div class="mini-preview" id="miniPreviewBox">
-        <video id="miniPreviewVideo" playsinline webkit-playsinline muted preload="auto" src="${esc(n.video_url)}"></video>
+        <video id="miniPreviewVideo" playsinline webkit-playsinline muted preload="auto"${needsBlobThumb ? "" : ` src="${esc(n.video_url)}"`}></video>
         <div class="mini-prog-track" data-tip="Click to seek within clip loop" onclick="seekMiniPreview(event)">
           <div id="miniProgFill" class="mini-prog-fill"></div>
         </div>
@@ -678,10 +685,11 @@ function renderHubNotes() {
     }
     return;
   }
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   if (!filtered.length) {
-    if (isHostedMode() && !state.hubNotes.length) {
+    if (!localWorkbench && !state.hubNotes.length) {
       host.innerHTML = `<div class="card empty-card">No shared moments in the cloud yet. Use Share Moment in the Windows Companion to publish clips here for mobile review and Discord sharing.</div>`;
-    } else if (isHostedMode()) {
+    } else if (!localWorkbench) {
       host.innerHTML = `<div class="card empty-card">No shared moments match these filters.</div>`;
     } else {
       host.innerHTML = `<div class="card empty-card">No notes match these filters yet. Pin moments inside Replay Studio!</div>`;
@@ -722,6 +730,7 @@ function stopMiniPreview() {
   if (v) {
     try { v.pause(); v.removeAttribute("src"); v.load(); } catch (_) {}
   }
+  if (typeof revokeMediaBlob === "function") revokeMediaBlob("mini_preview");
 }
 
 function toggleNotePreview(id) {
@@ -771,6 +780,21 @@ function mountMiniPreview(id) {
   };
 
   v.playbackRate = state.previewRate || 1;
+  if (
+    n.video_url &&
+    typeof isCompanionBound === "function" &&
+    isCompanionBound() &&
+    typeof resolveMediaSrc === "function" &&
+    !v.getAttribute("src")
+  ) {
+    resolveMediaSrc(n.video_url, "mini_preview").then(blobSrc => {
+      const curV = document.getElementById("miniPreviewVideo");
+      if (curV && state.previewNoteId === id && blobSrc) {
+        curV.src = blobSrc;
+        curV.load();
+      }
+    }).catch(() => {});
+  }
   const startPlayback = () => {
     v.playbackRate = state.previewRate || 1;
     v.currentTime = startS;

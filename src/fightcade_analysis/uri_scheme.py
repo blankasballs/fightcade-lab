@@ -15,7 +15,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 
-from fightcade_analysis.companion_bridge import get_pairing_state, is_allowed_companion_origin
+from fightcade_analysis.companion_bridge import (
+    get_cloud_base_url,
+    get_pairing_state,
+    is_allowed_companion_origin,
+    issue_pairing_code,
+)
 from fightcade_analysis.env_config import DEFAULT_DATA_DIR
 from fightcade_analysis.takeover import TakeoverManager, sanitize_note, validate_takeover_payload
 
@@ -118,12 +123,12 @@ def parse_companion_uri(raw_uri: str) -> dict[str, Any]:
 
     if action == "pair":
         code = _first("code")
-        if not _CODE_RE.match(code):
+        if code and not _CODE_RE.match(code):
             raise ValueError("Invalid pairing code in URI")
         origin = _first("origin")
         if origin and not is_allowed_companion_origin(origin):
             raise ValueError(f"Untrusted pairing origin in URI: '{origin}'")
-        return {"action": "pair", "code": code, "origin": origin or None}
+        return {"action": "pair", "code": code or None, "origin": origin or None}
 
     if action == "open":
         target_hash = _first("hash").lstrip("#")
@@ -199,6 +204,7 @@ def dispatch_companion_uri(
     data_dir: Path = DEFAULT_DATA_DIR,
     post_fn: Callable[..., Any] | None = None,
     takeover_manager: TakeoverManager | None = None,
+    open_browser_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Parse and execute a `fightcadelab://` URI via the running Companion or direct fallback."""
     parsed = parse_companion_uri(raw_uri)
@@ -209,6 +215,14 @@ def dispatch_companion_uri(
         "X-Fightcade-Lab-Token": str(pairing.get("local_token") or ""),
     }
     do_post = post_fn or requests.post
+
+    def _open_url(target_url: str) -> None:
+        if open_browser_fn is not None:
+            open_browser_fn(target_url)
+            return
+        import webbrowser
+
+        webbrowser.open(target_url)
 
     if action == "takeover":
         payload = parsed["payload"]
@@ -230,13 +244,36 @@ def dispatch_companion_uri(
         return {"ok": True, "dispatched_via": "direct_launch", "result": res}
 
     if action == "open":
-        import webbrowser
-
-        target = f"{companion_base.rstrip('/')}/#{parsed['hash']}" if parsed["hash"] else f"{companion_base.rstrip('/')}/"
-        webbrowser.open(target)
+        cloud_base = get_cloud_base_url().rstrip("/")
+        target = f"{cloud_base}/#{parsed['hash']}" if parsed["hash"] else f"{cloud_base}/"
+        _open_url(target)
         return {"ok": True, "dispatched_via": "browser", "url": target}
 
     if action == "pair":
+        if not parsed.get("code"):
+            # Local-initiated pairing (`fightcadelab://pair`): ask running Companion to mint a fresh
+            # single-use 5-min code and open https://fightcadelab.com/pair?code=<code> in browser.
+            pair_url = ""
+            dispatched_via = "running_companion"
+            try:
+                resp = do_post(
+                    f"{companion_base.rstrip('/')}/api/companion/pair-start",
+                    json={},
+                    headers={"Content-Type": "application/json"},
+                    timeout=4.0,
+                )
+                if getattr(resp, "status_code", 0) == 200 and hasattr(resp, "json"):
+                    data = resp.json()
+                    pair_url = str(data.get("pair_url") or "").strip()
+            except Exception:  # noqa: BLE001
+                pair_url = ""
+            if not pair_url:
+                issued = issue_pairing_code(data_dir)
+                pair_url = str(issued.get("pair_url") or "")
+                dispatched_via = "local_fallback"
+            _open_url(pair_url)
+            return {"ok": True, "dispatched_via": dispatched_via, "url": pair_url}
+
         resp = do_post(
             f"{companion_base.rstrip('/')}/api/companion/pair",
             json={"code": parsed["code"], "origin": parsed.get("origin")},

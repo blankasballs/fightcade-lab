@@ -91,6 +91,9 @@ const state = {
   watcher: { phase: "idle", message: "Watching Fightcade", running: false },
   jobs: [],
   companionConnected: false,
+  companionBridge: { connected: false, reachable: false, install_id: null, cloud_user_id: null },
+  companionAccountMismatch: false,
+  companionTokenStale: false,
 
   // Navigation & Browser History
   activeView: "home", // home | matches | notes | insights | studio | report | shared_moment | shared_playlist
@@ -257,6 +260,104 @@ function companionUrl(path) {
 
 function isHostedMode() {
   return (state.capabilities && state.capabilities.mode === "hosted_web") || APP_MODE === "hosted_web";
+}
+
+function isCompanionBound() {
+  return Boolean(
+    isHostedMode() &&
+    state.auth && state.auth.authenticated &&
+    state.companionConnected &&
+    getCompanionToken() &&
+    !state.companionAccountMismatch
+  );
+}
+
+function isLocalWorkbenchActive() {
+  return !isHostedMode() || isCompanionBound();
+}
+
+const _WORKBENCH_API_PREFIXES = [
+  "/api/home",
+  "/api/matches",
+  "/api/jobs",
+  "/api/replays/",
+  "/api/annotations",
+  "/api/set-notes",
+  "/api/notes",
+  "/api/playlists",
+  "/api/focus-goals",
+  "/api/queue",
+  "/api/takeover",
+  "/api/share/",
+  "/api/byoc/",
+  "/api/status",
+  "/api/capabilities",
+  "/api/settings",
+  "/api/watcher/pause",
+  "/api/onboarding",
+];
+
+function _isWorkbenchApiPath(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const path = rawUrl.split("?")[0];
+  return _WORKBENCH_API_PREFIXES.some(pref =>
+    pref.endsWith("/") ? path.startsWith(pref) : (path === pref || path.startsWith(pref + "/"))
+  );
+}
+
+const _mediaBlobSlots = new Map();
+
+function _isCompanionLocalMediaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const clean = rawUrl.split("#")[0];
+  if (/^blob:/i.test(clean) || /^data:/i.test(clean)) return false;
+  if (/^https?:\/\//i.test(clean)) {
+    return Boolean(COMPANION_BASE && clean.startsWith(COMPANION_BASE + "/"));
+  }
+  return clean.startsWith("/replays/") || clean.startsWith("/responses/") || clean.startsWith("/clips/");
+}
+
+function revokeMediaBlob(slotKey) {
+  if (!slotKey || !_mediaBlobSlots.has(slotKey)) return;
+  const prev = _mediaBlobSlots.get(slotKey);
+  _mediaBlobSlots.delete(slotKey);
+  if (prev && prev.blobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+    try { URL.revokeObjectURL(prev.blobUrl); } catch (_) {}
+  }
+}
+
+function revokeAllMediaBlobs() {
+  for (const key of Array.from(_mediaBlobSlots.keys())) {
+    revokeMediaBlob(key);
+  }
+}
+
+async function resolveMediaSrc(rawUrl, slotKey = "default") {
+  if (!rawUrl) return "";
+  const str = String(rawUrl);
+  const hashIdx = str.indexOf("#");
+  const basePart = hashIdx >= 0 ? str.slice(0, hashIdx) : str;
+  const hashPart = hashIdx >= 0 ? str.slice(hashIdx + 1) : "";
+  if (!isCompanionBound() || !_isCompanionLocalMediaUrl(basePart)) {
+    const resolved = apiUrl(basePart);
+    return hashPart ? `${resolved}#${hashPart}` : resolved;
+  }
+  const existing = _mediaBlobSlots.get(slotKey);
+  if (existing && existing.rawUrl === basePart && existing.blobUrl) {
+    return hashPart ? `${existing.blobUrl}#${hashPart}` : existing.blobUrl;
+  }
+  const targetUrl = companionUrl(basePart);
+  const tok = getCompanionToken();
+  const headers = tok ? { "X-Fightcade-Lab-Token": tok } : {};
+  const resp = await fetch(targetUrl, { headers });
+  if (!resp.ok) {
+    throw new Error(`Local media load failed (HTTP ${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  revokeMediaBlob(slotKey);
+  _mediaBlobSlots.set(slotKey, { rawUrl: basePart, blobUrl });
+  return hashPart ? `${blobUrl}#${hashPart}` : blobUrl;
 }
 
 function getAllCollections() {
@@ -1092,10 +1193,14 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
 }
 
 async function api(url, opts = {}) {
+  const { cloudOnly = false, ...fetchOpts } = opts || {};
+  if (!cloudOnly && isCompanionBound() && _isWorkbenchApiPath(url)) {
+    return companionApi(url, fetchOpts);
+  }
   const res = await fetch(apiUrl(url), {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
+    headers: { "Content-Type": "application/json", ...(fetchOpts.headers || {}) },
+    ...fetchOpts,
   });
   const data = await res.json().catch(() => ({ ok: false, error: "Invalid server response" }));
   if (!res.ok || data.ok === false) {
@@ -1113,7 +1218,9 @@ async function companionApi(url, opts = {}) {
   });
   const data = await res.json().catch(() => ({ ok: false, error: "Invalid Companion response" }));
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -1142,26 +1249,133 @@ function buildTakeoverUri(payload) {
   return `fightcadelab://takeover?${qs.toString()}`;
 }
 
+function syncModeAndStatusChrome() {
+  const badge = document.getElementById("modeBadge");
+  if (badge) {
+    if (!isHostedMode()) badge.textContent = "3S · Local";
+    else if (isCompanionBound()) badge.textContent = "3S · Desktop";
+    else badge.textContent = "3S · Web";
+  }
+  const statusWrap = document.querySelector(".status-wrap");
+  if (statusWrap) {
+    const showStatus = !isHostedMode() || Boolean(state.auth && state.auth.authenticated);
+    statusWrap.classList.toggle("hidden", !showStatus);
+  }
+  if (typeof updateStatusPillUi === "function") updateStatusPillUi();
+  if (typeof isStatusPopoverOpen === "function" && isStatusPopoverOpen() && typeof renderStatusPopover === "function") {
+    renderStatusPopover();
+  }
+}
+
 async function probeLocalCompanion() {
-  if (!isHostedMode()) return;
+  if (!isHostedMode()) return false;
+  if (!state.auth || !state.auth.authenticated) {
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+    state.companionConnected = false;
+    state.companionAccountMismatch = false;
+    state.companionTokenStale = false;
+    syncModeAndStatusChrome();
+    return false;
+  }
+  const wasBound = isCompanionBound();
   try {
     const res = await companionApi("/api/companion/ping");
-    const connected = Boolean(res.ok && res.token_valid && res.can_takeover);
-    state.companionBridge = {
-      connected,
-      reachable: Boolean(res.ok),
-      install_id: res.install_id || null,
-    };
-    state.companionConnected = connected;
-    if (connected) {
-      state.capabilities.can_takeover = true;
-      if (state.activeView === "home" && state.homeData && typeof renderHomeWorkbench === "function") {
-        renderHomeWorkbench();
+    const myUid = (state.auth.user && state.auth.user.user_id) ? String(state.auth.user.user_id) : "";
+    const pingUid = res.cloud_user_id ? String(res.cloud_user_id) : "";
+    const mismatch = Boolean(pingUid && myUid && pingUid !== myUid);
+    state.companionAccountMismatch = mismatch;
+
+    if (mismatch) {
+      state.companionBridge = {
+        connected: false,
+        reachable: true,
+        install_id: res.install_id || null,
+        cloud_user_id: pingUid,
+      };
+      state.companionConnected = false;
+      state.companionTokenStale = false;
+      state.capabilities.can_takeover = false;
+      syncModeAndStatusChrome();
+      if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+      return false;
+    }
+
+    const tok = getCompanionToken();
+    if (res.ok && tok && res.token_valid) {
+      try {
+        const localCaps = await companionApi("/api/capabilities");
+        state.capabilities = {
+          ...state.capabilities,
+          ...localCaps,
+          mode: APP_MODE,
+          companion_paired: true,
+        };
+        if (localCaps.owner && !state.username) {
+          state.username = localCaps.owner;
+        }
+        state.companionBridge = {
+          connected: true,
+          reachable: true,
+          install_id: res.install_id || null,
+          cloud_user_id: pingUid || myUid || null,
+        };
+        state.companionConnected = true;
+        state.companionTokenStale = false;
+        syncProCorpusGateUi();
+        syncModeAndStatusChrome();
+        if (!wasBound) {
+          if (typeof loadFocusGoals === "function") loadFocusGoals();
+          if (typeof loadPlaylists === "function") loadPlaylists(false);
+          if (typeof loadHubNotes === "function") loadHubNotes(true);
+          if (state.activeView === "home" && typeof loadHomeWorkbench === "function") loadHomeWorkbench();
+          else if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
+          if (typeof pollJobs === "function") pollJobs();
+          if (typeof checkForNewTakeoverResponses === "function") checkForNewTakeoverResponses(true);
+        }
+        return true;
+      } catch (capErr) {
+        if (capErr && (capErr.status === 401 || capErr.status === 403)) {
+          setCompanionToken("");
+          state.companionTokenStale = true;
+        }
+        state.companionBridge = {
+          connected: false,
+          reachable: true,
+          install_id: res.install_id || null,
+          cloud_user_id: pingUid || null,
+        };
+        state.companionConnected = false;
+        state.capabilities.can_takeover = false;
+        syncModeAndStatusChrome();
+        if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+        return false;
       }
     }
-  } catch (_) {
-    state.companionBridge = { connected: false, reachable: false, install_id: null };
+
+    if (tok && !res.token_valid) {
+      setCompanionToken("");
+      state.companionTokenStale = true;
+    } else {
+      state.companionTokenStale = false;
+    }
+    state.companionBridge = {
+      connected: false,
+      reachable: Boolean(res.ok),
+      install_id: res.install_id || null,
+      cloud_user_id: pingUid || null,
+    };
     state.companionConnected = false;
+    state.capabilities.can_takeover = false;
+    syncModeAndStatusChrome();
+    if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+    return false;
+  } catch (_) {
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+    state.companionConnected = false;
+    state.companionAccountMismatch = false;
+    state.capabilities.can_takeover = false;
+    syncModeAndStatusChrome();
+    return false;
   }
 }
 
@@ -1178,34 +1392,53 @@ async function handleBrowserPairRoute(code) {
     window.location.href = apiUrl(`/api/auth/discord/start?next=${encodeURIComponent(nextPath)}`);
     return;
   }
+  // Security Precaution 1: strip one-time pairing code from URL immediately before network calls
+  if (typeof window !== "undefined" && window.history && typeof window.history.replaceState === "function") {
+    window.history.replaceState(null, "", "/");
+  }
   try {
     let cloudToken = "";
+    const cloudUserId = (state.auth && state.auth.user && state.auth.user.user_id)
+      ? String(state.auth.user.user_id)
+      : "";
     if (isHostedMode()) {
       const tokRes = await api("/api/auth/companion-token", {
         method: "POST",
+        cloudOnly: true,
         body: JSON.stringify({ label: "Windows Companion" }),
       });
       cloudToken = String((tokRes && tokRes.token) || "").trim();
       if (!cloudToken) {
-        throw new Error("Could not mint cloud Companion token — try signing in again.");
+        throw new Error("Could not create cloud Companion token. Try signing in again.");
       }
     }
     const pairPayload = { code: cleanCode, origin: window.location.origin };
     if (cloudToken) pairPayload.cloud_token = cloudToken;
+    if (cloudUserId) pairPayload.cloud_user_id = cloudUserId;
     const res = await companionApi("/api/companion/pair", {
       method: "POST",
       body: JSON.stringify(pairPayload),
     });
     if (res.token) {
       setCompanionToken(res.token);
-      state.companionBridge = { connected: true, reachable: true, install_id: res.install_id || null };
+      state.companionAccountMismatch = false;
+      state.companionTokenStale = false;
+      state.companionBridge = {
+        connected: true,
+        reachable: true,
+        install_id: res.install_id || null,
+        cloud_user_id: cloudUserId || res.cloud_user_id || null,
+      };
       state.companionConnected = true;
       state.capabilities.can_takeover = true;
       state.capabilities.has_cloud_token = Boolean(cloudToken || state.capabilities.has_cloud_token);
-      toast("Connected! Your Fightcade Lab Companion is paired — you can return to the app to share clips.");
+      if (isHostedMode()) {
+        await probeLocalCompanion();
+      }
+      toast("Companion connected!");
     }
   } catch (err) {
-    toast("Pairing failed: " + err.message + " — make sure Fightcade Lab Companion is running locally.");
+    toast("Pairing failed: " + err.message + ". Make sure Fightcade Lab Companion is running locally.");
   }
   navigateTo("home");
 }
@@ -1336,16 +1569,9 @@ function syncProCorpusGateUi() {
 async function loadCapabilities() {
   try {
     const caps = await api("/api/capabilities");
-    state.capabilities = { ...state.capabilities, ...caps };
-    const badge = document.getElementById("modeBadge");
-    if (badge) {
-      badge.textContent = caps.mode === "local_companion" ? "3S · Local" : "3S · Web";
-    }
-    const statusWrap = document.querySelector(".status-wrap");
-    if (statusWrap) {
-      statusWrap.classList.toggle("hidden", caps.mode === "hosted_web");
-    }
+    state.capabilities = { ...state.capabilities, ...caps, mode: APP_MODE };
     syncProCorpusGateUi();
+    syncModeAndStatusChrome();
     renderAuthControls();
   } catch (_) {}
 }
@@ -1356,7 +1582,7 @@ async function loadAuthState() {
     return;
   }
   try {
-    const res = await api("/api/auth/me");
+    const res = await api("/api/auth/me", { cloudOnly: true });
     state.auth = {
       authenticated: Boolean(res.authenticated && res.user),
       user: res.user || null,
@@ -1369,6 +1595,7 @@ async function loadAuthState() {
   } catch (_) {
     state.auth = { authenticated: false, user: null, quota: null, has_byoc: false };
   }
+  syncModeAndStatusChrome();
   renderAuthControls();
 }
 
@@ -1492,17 +1719,32 @@ function exportMyAccountData() {
 
 async function logoutAccount() {
   try {
-    await api("/api/auth/logout", { method: "POST", body: JSON.stringify({}) });
-    state.auth = { authenticated: false, user: null, quota: null };
+    await api("/api/auth/logout", { method: "POST", cloudOnly: true, body: JSON.stringify({}) });
+    setCompanionToken("");
+    revokeAllMediaBlobs();
+    state.companionConnected = false;
+    state.companionAccountMismatch = false;
+    state.companionTokenStale = false;
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false };
+    state.capabilities.can_takeover = false;
+    state.capabilities.companion_paired = false;
+    state.capabilities.has_cloud_token = false;
+    state.capabilities.byoc = { connected: false };
     state.hubNotes = [];
     state.hubCounts = {};
     state.hubAvailableChars = { self: [], opp: [] };
     state.playlists = [];
     state.focusGoals = [];
     state.graduatedGoals = [];
+    state.matches = [];
+    state.counts = {};
+    syncModeAndStatusChrome();
     renderAuthControls();
     if (state.activeView === "home" && typeof loadHomeWorkbench === "function") {
       loadHomeWorkbench();
+    } else if (state.activeView === "matches" && typeof loadMatches === "function") {
+      loadMatches();
     } else if (state.activeView === "notes" && typeof renderHubNotes === "function") {
       renderHubNotes();
     }
@@ -2475,7 +2717,7 @@ function renderByocModal() {
   const errHtml = bm.error ? `<div class="share-error-box">${esc(bm.error)}</div>` : "";
   const footerLinkHtml = `
     <div class="share-footer-row">
-      <button type="button" class="link-btn" onclick="closeByocModal(); openAboutExplainer();">Why bring your own R2? How Fightcade Lab stays free →</button>
+      <button type="button" class="link-btn" onclick="closeByocModal(); openAboutExplainer();">Why bring your own cloud storage? How Fightcade Lab stays free →</button>
     </div>
   `;
 
@@ -2490,7 +2732,7 @@ function renderByocModal() {
       <div class="share-modal-stack">
         <div class="byoc-usage-box">
           <div class="row-between" style="margin-bottom:4px;">
-            <strong style="font-size:13.5px;">● ${esc(byoc.bucket_name || "R2 Bucket")}</strong>
+            <strong style="font-size:13.5px;">● ${esc(byoc.bucket_name || "Cloud Storage")}</strong>
             <span class="pill ready mono">${usedGb} / ${capGb} GB</span>
           </div>
           <div style="font-size:12px; color:var(--muted);">
@@ -2501,7 +2743,7 @@ function renderByocModal() {
 
         <label class="share-check">
           <input id="byocAutoSync" type="checkbox" ${bm.autoSync ? "checked" : ""} onchange="saveByocSettingsFromModal()" ${busy ? "disabled" : ""} />
-          <span>Auto-sync finished matches to R2</span>
+          <span>Auto-sync finished matches to cloud storage</span>
         </label>
 
         <div class="row" style="gap:8px; align-items:flex-end;">
@@ -2550,24 +2792,25 @@ function renderByocModal() {
 
   body.innerHTML = `
     <div class="share-modal-stack">
+      <div style="font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em;">Personal Cloud Storage</div>
       <ol class="byoc-steps">
-        <li>Create a free R2 bucket in Cloudflare (10 GB free, $0 video streaming).</li>
-        <li>Create an R2 API token scoped to that bucket.</li>
-        <li>Paste your credentials below. Fightcade Lab configures CORS automatically and caps sync at 9.0 GB so it stays free.</li>
+        <li>Create a private S3-compatible cloud storage bucket in your own account.</li>
+        <li>Create an API token scoped to that bucket.</li>
+        <li>Paste your credentials below. Fightcade Lab configures CORS automatically and caps sync at 9.0 GB by default.</li>
       </ol>
       ${cloudBannerHtml}
       <div class="form-stack">
-        <label class="field-lbl">Account ID
-          <input id="byocAccountId" class="input mono" value="${esc(bm.accountId || "")}" placeholder="32-character Cloudflare Account ID" autocomplete="off" ${busy ? "disabled" : ""} />
+        <label class="field-lbl">Storage Account ID
+          <input id="byocAccountId" class="input mono" value="${esc(bm.accountId || "")}" placeholder="32-character Storage Account ID" autocomplete="off" ${busy ? "disabled" : ""} />
         </label>
         <label class="field-lbl">Bucket Name
           <input id="byocBucketName" class="input mono" value="${esc(bm.bucketName || "")}" placeholder="e.g. fightcade-replays" autocomplete="off" ${busy ? "disabled" : ""} />
         </label>
         <label class="field-lbl">Access Key ID
-          <input id="byocAccessKeyId" class="input mono" value="${esc(bm.accessKeyId || "")}" placeholder="R2 API Token Access Key ID" autocomplete="off" ${busy ? "disabled" : ""} />
+          <input id="byocAccessKeyId" class="input mono" value="${esc(bm.accessKeyId || "")}" placeholder="API Token Access Key ID" autocomplete="off" ${busy ? "disabled" : ""} />
         </label>
         <label class="field-lbl">Secret Access Key
-          <input id="byocSecretKey" type="password" class="input mono" value="${esc(bm.secretAccessKey || "")}" placeholder="R2 API Token Secret Access Key" autocomplete="off" ${busy ? "disabled" : ""} />
+          <input id="byocSecretKey" type="password" class="input mono" value="${esc(bm.secretAccessKey || "")}" placeholder="API Token Secret Access Key" autocomplete="off" ${busy ? "disabled" : ""} />
         </label>
         <div>
           <button type="button" class="pop-disclosure-btn" onclick="toggleByocReadTokenDrawer()">
@@ -2615,7 +2858,7 @@ async function openByocModal() {
     error: "",
   };
   renderByocModal();
-  if (!isHostedMode()) {
+  if (isLocalWorkbenchActive()) {
     try {
       await loadCapabilities();
       const st = await api("/api/byoc/status");
@@ -2664,14 +2907,14 @@ async function submitByocConnect() {
     }
     if (typeof renderStatusPopover === "function") renderStatusPopover();
     if (state.activeView === "matches" && typeof renderMatchList === "function") renderMatchList();
-    toast(`Connected to R2 bucket "${res.bucket_name}"! CORS configured automatically.`);
+    toast("Connected cloud storage!");
   } catch (err) {
     if (state.byocModal) {
       state.byocModal.busy = false;
       state.byocModal.error = err.message;
       renderByocModal();
     }
-    toast("R2 connection failed: " + err.message);
+    toast("Cloud storage connection failed: " + err.message);
   }
 }
 
@@ -2726,7 +2969,7 @@ async function triggerByocSyncNow(quarkId = null, btnEl = null) {
       state.byocModal.status = res.status;
       renderByocModal();
     }
-    toast(quarkId ? "Syncing match to your R2 bucket..." : "Syncing recent matches to your R2 bucket...");
+    toast(quarkId ? "Syncing match to your cloud storage..." : "Syncing recent matches to your cloud storage...");
     setTimeout(async () => {
       try {
         const st = await api("/api/byoc/status");
@@ -2760,7 +3003,7 @@ async function disconnectByocFromModal() {
     }
     if (typeof renderStatusPopover === "function") renderStatusPopover();
     if (state.activeView === "matches" && typeof renderMatchList === "function") renderMatchList();
-    toast("Mobile Replay Sync disconnected");
+    toast("Disconnected cloud storage.");
   } catch (err) {
     if (state.byocModal) {
       state.byocModal.busy = false;

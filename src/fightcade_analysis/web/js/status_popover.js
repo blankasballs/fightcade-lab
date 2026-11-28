@@ -8,8 +8,13 @@ function isStatusPopoverOpen() {
   return _statusPopoverOpen;
 }
 
+function _isLocalPopoverMode(caps) {
+  if (typeof isCompanionBound === "function" && isCompanionBound()) return true;
+  return Boolean(caps && caps.mode === "local_companion");
+}
+
 function _isLocalSetupMissing(caps) {
-  if (!caps || caps.mode !== "local_companion") return false;
+  if (!_isLocalPopoverMode(caps)) return false;
   const env = caps.environment;
   if (!env || typeof env !== "object") return false;
   if (!("fbneo_found" in env) && !("rom_found" in env) && !("ffmpeg_found" in env)) return false;
@@ -116,7 +121,7 @@ function updateStatusPillUi() {
   const brandDot = document.getElementById("statusDot");
   if (!pill || !pillDot || !pillTxt) return;
 
-  const isLocal = caps.mode === "local_companion";
+  const isLocal = _isLocalPopoverMode(caps);
   const phase = String(w.phase || "idle");
   const isErr = isLocal && phase === "error";
   const setupMissing = _isLocalSetupMissing(caps);
@@ -134,6 +139,14 @@ function updateStatusPillUi() {
   }
 
   if (!isLocal) {
+    if (state.companionAccountMismatch) {
+      pillTxt.textContent = "Reconnect Companion";
+      return;
+    }
+    if (state.companionBridge && state.companionBridge.reachable) {
+      pillTxt.textContent = "Connect Companion";
+      return;
+    }
     const pairedOnline = Boolean(caps.companion_paired && caps.can_takeover);
     pillTxt.textContent = pairedOnline ? "Companion Ready" : "Companion Offline";
     return;
@@ -205,18 +218,50 @@ function _renderPopoverActivitySection(jobsList) {
 function buildStatusPopoverHtml() {
   const w = state.watcher || {};
   const caps = state.capabilities || {};
-  const isLocal = caps.mode === "local_companion";
+  const isLocal = _isLocalPopoverMode(caps);
   const activityHtml = _renderPopoverActivitySection(state.jobs || []);
 
-  // HOSTED WEB MODE
+  // HOSTED WEB MODE (UNBOUND)
   if (!isLocal) {
+    const reachable = Boolean(state.companionBridge && state.companionBridge.reachable);
+    const mismatch = Boolean(state.companionAccountMismatch);
+    const displayName = (state.auth && state.auth.user && state.auth.user.discord_username) || "this account";
     const pairedOnline = Boolean(caps.companion_paired && caps.can_takeover);
+
+    if (mismatch) {
+      return `
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="font-size:13.5px;">Desktop Companion</strong>
+          <span class="pill busy">Account Mismatch</span>
+        </div>
+        <div class="pop-summary">Your local Companion is connected to a different account. Reconnect to switch to ${esc(displayName)}.</div>
+        <div class="pop-section">
+          <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>
+          <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+        </div>
+      `;
+    }
+
+    if (reachable && !pairedOnline) {
+      return `
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="font-size:13.5px;">Desktop Companion</strong>
+          <span class="pill busy">Ready to Connect</span>
+        </div>
+        <div class="pop-summary">Fightcade Lab Companion is running on this PC. Connect once to unlock local Replay Studio and Takeover here.</div>
+        <div class="pop-section">
+          <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Connect Companion</a>
+          <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+        </div>
+      `;
+    }
+
     const badgeHtml = pairedOnline
       ? `<span class="pill ready">● Connected</span>`
       : `<span class="pill unproc">○ Offline</span>`;
     const summaryTxt = pairedOnline
       ? "Paired with your local Windows Companion. Replay Takeover is ready."
-      : "Install and pair the Windows Companion to launch 1-click Replay Takeover from shared clips.";
+      : "Install and connect the Windows Companion to review local matches and launch 1-click Replay Takeover.";
     const actionsHtml = !pairedOnline
       ? `
         <div class="pop-section">
@@ -224,6 +269,7 @@ function buildStatusPopoverHtml() {
             <button type="button" class="sm primary" onclick="event.stopPropagation(); closeStatusPopover(); openCompanionModal('Replay Takeover', null, { signInRequired: false })">Open Setup Guide →</button>
             <a class="btn-link sm" href="${esc(safeHref(`${GITHUB_REPO_URL}/releases`))}" target="_blank" rel="noopener">Download Companion</a>
           </div>
+          <div style="font-size:11px; color:var(--muted-dim); margin-top:8px; line-height:1.35;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>
         </div>
       `
       : "";
@@ -289,28 +335,35 @@ function buildStatusPopoverHtml() {
 
   // Cloud Sharing key-value row
   const cloudConnected = Boolean(caps.has_cloud_token);
+  const isDirectLocal = !isHostedMode();
+  const reconnectAction = isDirectLocal
+    ? `<button type="button" class="link-btn" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Reconnect</button>`
+    : `<a class="link-btn" href="fightcadelab://pair" onclick="event.stopPropagation();">Reconnect</a>`;
+  const connectAction = isDirectLocal
+    ? `<button type="button" class="sm primary" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Connect →</button>`
+    : `<a class="btn-link sm primary" style="padding:3px 9px; font-size:11.5px;" href="fightcadelab://pair" onclick="event.stopPropagation();">Connect →</a>`;
   const cloudRightHtml = cloudConnected
     ? `<span class="row" style="gap:8px; flex-wrap:nowrap;">
          <span class="env-ok" style="font-size:12px;">● Connected</span>
-         <button type="button" class="link-btn" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Reconnect</button>
+         ${reconnectAction}
        </span>`
     : `<span class="row" style="gap:8px; flex-wrap:nowrap;">
          <span style="font-size:12px; color:var(--muted);">Not connected</span>
-         <button type="button" class="sm primary" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Connect →</button>
+         ${connectAction}
        </span>`;
 
-  // Mobile Replay Sync (Cloudflare R2 BYOC) key-value row
+  // Mobile Replay Sync key-value row
   const byoc = caps.byoc || {};
   const byocUsedGb = (Number(byoc.used_bytes || 0) / 1e9).toFixed(1);
   const byocCapGb = Number(byoc.cap_gb || 9.0).toFixed(1);
   const byocRightHtml = byoc.connected
     ? `<span class="row" style="gap:8px; flex-wrap:nowrap; min-width:0;">
-         <span class="env-ok" style="font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">● ${esc(byoc.bucket_name || "R2")} (${byocUsedGb} / ${byocCapGb} GB)</span>
+         <span class="env-ok" style="font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">● ${esc(byoc.bucket_name || "Connected")} (${byocUsedGb} / ${byocCapGb} GB)</span>
          <button type="button" class="link-btn" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Manage</button>
        </span>`
     : `<span class="row" style="gap:8px; flex-wrap:nowrap;">
          <span style="font-size:12px; color:var(--muted);">Off</span>
-         <button type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Set up R2 →</button>
+         <button type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Set up →</button>
        </span>`;
 
   // Replay Storage key-value row + collapsible cap editor
@@ -337,13 +390,13 @@ function buildStatusPopoverHtml() {
   const fbneoText = env.fbneo_found ? (env.fast_fbneo_found ? "Fast Engine ✓" : "Stock FBNeo ✓") : "Not found";
   const romText = env.rom_found ? "Detected ✓" : "Check fcadefbneo.ini";
   const showMissingFfmpeg = env.ffmpeg_found === false;
-  const popInstallFastBtn = (env.fbneo_found && env.fast_fbneo_found === false)
+  const popInstallFastBtn = (isDirectLocal && env.fbneo_found && env.fast_fbneo_found === false)
     ? `<button id="btnPopInstallFastFbneo" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); installExternalToolFromUi('install_fast_fbneo', this)">Download Fast Capture Engine</button>`
     : "";
-  const popInstallFfmpegBtn = showMissingFfmpeg
+  const popInstallFfmpegBtn = (isDirectLocal && showMissingFfmpeg)
     ? `<button id="btnPopInstallFfmpeg" type="button" class="sm primary" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); installExternalToolFromUi('install_ffmpeg', this)">Download FFmpeg</button>`
     : "";
-  const popRegisterUriBtn = env.uri_scheme_registered === false
+  const popRegisterUriBtn = (isDirectLocal && env.uri_scheme_registered === false)
     ? `<button id="btnPopRegisterUri" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); registerCompanionUriFromUi()">Register fightcadelab:// Links</button>`
     : "";
   const diagBodyHtml = diagOpen
@@ -355,7 +408,7 @@ function buildStatusPopoverHtml() {
         ${popInstallFastBtn}
         ${popInstallFfmpegBtn}
         ${popRegisterUriBtn}
-        ${canRender ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Scan Latest Match</button>` : ""}
+        ${(isDirectLocal && canRender) ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Scan Latest Match</button>` : ""}
       </div>
     `
     : "";

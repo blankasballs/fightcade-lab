@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import gzip
 import json
 from pathlib import Path
+import re
 import subprocess
 import threading
 from typing import Any
@@ -658,13 +659,14 @@ sandbox._mockMatchesResp = mockMatchesResp;
     assert "r2.cloudflarestorage.com" in res["hostedLatestHeroHtml"]
 
     assert "Mobile Replay Sync" in res["popOffHtml"]
-    assert "Set up R2 →" in res["popOffHtml"]
+    assert "Set up →" in res["popOffHtml"]
+    assert "Set up R2" not in res["popOffHtml"]
     assert "● my-3s-replays (1.2 / 9.0 GB)" in res["popOnHtml"]
     assert "Manage" in res["popOnHtml"]
 
     assert "Test &amp; Connect" in res["modalOffHtml"]
     assert "Optional: Use a separate Read-Only token for fightcadelab.com" in res["modalOffHtml"]
-    assert "Why bring your own R2? How Fightcade Lab stays free →" in res["modalOffHtml"]
+    assert "Why bring your own cloud storage? How Fightcade Lab stays free →" in res["modalOffHtml"]
     assert "—" not in res["modalOffHtml"] and "&mdash;" not in res["modalOffHtml"].lower()
 
     assert "1.20 / 9.0 GB" in res["modalOnHtml"]
@@ -674,3 +676,42 @@ sandbox._mockMatchesResp = mockMatchesResp;
 
     assert res["activeViewAfterExplainer"] == "about"
     assert "aboutDecentralized" in res["scrolledIds"]
+
+    # Static UI regression guard: zero Cloudflare / (R2) / Set up R2 / R2 bucket / $0 / PC is off
+    # across app UI outside #viewAbout (About page architecture explainer intentionally keeps Cloudflare R2).
+    forbidden_patterns = (
+        re.compile(r"Cloudflare", re.IGNORECASE),
+        re.compile(r"\(R2\)"),
+        re.compile(r"Set up R2"),
+        re.compile(r"R2 bucket", re.IGNORECASE),
+        re.compile(r"\$0|0\$"),
+        re.compile(r"PC\s+is\s+off", re.IGNORECASE),
+    )
+    for ui_path in (
+        INDEX_HTML,
+        WEB_DIR / "js" / "matches.js",
+        WEB_DIR / "js" / "home.js",
+        STATUS_POP_JS,
+        STATE_JS,
+    ):
+        raw_txt = ui_path.read_text(encoding="utf-8")
+        if ui_path == INDEX_HTML:
+            # Exclude #viewAbout so the About architecture explainer stays intact
+            raw_txt = re.sub(
+                r'<section\s+id="viewAbout"[\s\S]*?</section>',
+                "",
+                raw_txt,
+            )
+            # Also assert #byocModal has zero em dashes
+            m_byoc = re.search(r'<div\s+id="byocModal"[\s\S]*?</div>\s*</div>', raw_txt)
+            assert m_byoc is not None
+            assert "—" not in m_byoc.group(0) and "&mdash;" not in m_byoc.group(0).lower()
+        # Strip JS single-line comments and HTML comments before checking user-facing copy
+        cleaned = re.sub(r"<!--[\s\S]*?-->", "", raw_txt)
+        cleaned = "\n".join(
+            ln for ln in cleaned.splitlines()
+            if not ln.lstrip().startswith("//") and "challenges.cloudflare.com" not in ln
+        )
+        for pat in forbidden_patterns:
+            m = pat.search(cleaned)
+            assert m is None, f"Forbidden vendor/copy pattern {pat.pattern!r} matched in {ui_path.name}: {m.group(0)!r}"

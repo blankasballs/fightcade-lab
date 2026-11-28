@@ -189,6 +189,10 @@ function navigateTo(view, updateHash = true) {
     state.loopPreviewActive = false;
     if (typeof syncLoopPreviewUi === "function") syncLoopPreviewUi();
     if (typeof stopAllStudioCardPreviews === "function") stopAllStudioCardPreviews();
+    if (typeof revokeMediaBlob === "function") {
+      revokeMediaBlob("studio_round");
+      revokeMediaBlob("studio_card_preview");
+    }
     if (typeof stopStudioLivePoll === "function") stopStudioLivePoll();
     if (typeof dismissStudioNextOverlay === "function") dismissStudioNextOverlay();
     if (typeof closeComposer === "function" && state.composerOpen) closeComposer(true);
@@ -950,7 +954,8 @@ let _responseStatusInitialized = false;
 let _checkingResponseStatus = false;
 
 async function checkForNewTakeoverResponses(silentInit = false) {
-  if (isHostedMode() || _checkingResponseStatus) return;
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (!localWorkbench || _checkingResponseStatus) return;
   _checkingResponseStatus = true;
   try {
     const st = await api("/api/status");
@@ -979,7 +984,12 @@ async function checkForNewTakeoverResponses(silentInit = false) {
 }
 
 window.addEventListener("focus", () => {
-  if (!isHostedMode()) {
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (isHostedMode() && state.auth && state.auth.authenticated && !localWorkbench) {
+    probeLocalCompanion().catch(() => {});
+    return;
+  }
+  if (localWorkbench) {
     if (state.shareModal && !state.capabilities.has_cloud_token && typeof refreshShareModalConnectionStatus === "function") {
       refreshShareModalConnectionStatus(true);
     } else if (state.byocModal && !state.capabilities.has_cloud_token) {
@@ -993,7 +1003,13 @@ window.addEventListener("focus", () => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !isHostedMode()) {
+  if (document.hidden) return;
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (isHostedMode() && state.auth && state.auth.authenticated && !localWorkbench) {
+    probeLocalCompanion().catch(() => {});
+    return;
+  }
+  if (localWorkbench) {
     if (state.shareModal && !state.capabilities.has_cloud_token && typeof refreshShareModalConnectionStatus === "function") {
       refreshShareModalConnectionStatus(true);
     }
@@ -1016,9 +1032,10 @@ async function initApp() {
   await loadCapabilities();
   await loadAuthState();
   if (isHostedMode() && state.auth.authenticated) {
-    probeLocalCompanion();
+    await probeLocalCompanion();
   }
-  if (!isHostedMode() || state.auth.authenticated) {
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (localWorkbench || state.auth.authenticated) {
     loadFocusGoals();
     loadPlaylists(false);
     loadHubNotes(true);
@@ -1030,11 +1047,14 @@ async function initApp() {
     history.replaceState({ fcApp: true, depth: 0 }, "", initUrl);
   }
   routeFromHash(false);
-  if (!isHostedMode()) {
+  if (localWorkbench) {
     checkForNewTakeoverResponses(true);
     pollJobs();
-    setInterval(pollJobs, 10000);
   }
+  setInterval(() => {
+    const activeLocal = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+    if (activeLocal) pollJobs();
+  }, 10000);
 }
 
 window.addEventListener("popstate", handlePopState);

@@ -444,7 +444,7 @@ def test_server_dns_rebinding_cors_get_auth_and_security_headers(tmp_path: Path)
         r_localhost = requests.get(f"{base}/api/status", headers={"Host": f"localhost:{port}"}, timeout=5)
         assert r_localhost.status_code == 200
 
-        # 4b. Cross-port localhost CORS blocked
+        # 4b. Cross-port localhost CORS blocked on OPTIONS and GET (immediate 403)
         r_xport_opt = requests.options(
             f"{base}/api/takeover",
             headers={"Origin": "http://localhost:3000"},
@@ -456,30 +456,63 @@ def test_server_dns_rebinding_cors_get_auth_and_security_headers(tmp_path: Path)
             headers={"Origin": "http://localhost:3000"},
             timeout=5,
         )
+        assert r_xport_status.status_code == 403
         assert r_xport_status.headers.get("Access-Control-Allow-Origin") is None
 
-        # 4c. Cross-origin GET guard:
-        # Discovery endpoints exempt for allowlisted web origin (without token)
-        for pub_path in ("/api/status", "/api/capabilities", "/api/companion/ping"):
-            r_pub = requests.get(f"{base}{pub_path}", headers={"Origin": hosted_origin}, timeout=5)
-            assert r_pub.status_code == 200, f"{pub_path} should allow cross-origin discovery"
-            assert r_pub.headers.get("Access-Control-Allow-Origin") == hosted_origin
+        # 4c. Cross-origin GET guard (v0.1.2 6-Point Hardening):
+        # ONLY /api/companion/ping is readable cross-origin without token, returning zero local paths/usernames
+        r_ping = requests.get(f"{base}/api/companion/ping", headers={"Origin": hosted_origin}, timeout=5)
+        assert r_ping.status_code == 200
+        assert r_ping.headers.get("Access-Control-Allow-Origin") == hosted_origin
+        ping_json = r_ping.json()
+        assert ping_json["service"] == "fightcade-lab-companion"
+        for forbidden_key in ("fbneo_dir", "rom_path", "owner", "username", "environment", "cloud_token"):
+            assert forbidden_key not in ping_json
 
-        # Private /api/* and /clips/* MUST return 403 cross-origin without pairing token
-        for priv_path in ("/api/notes", "/api/matches", "/api/home", "/api/playlists", "/clips/sample.mp4"):
+        # /api/status, /api/capabilities, private workbench APIs, and local media MUST return 401 without token
+        for priv_path in ("/api/status", "/api/capabilities", "/api/notes", "/api/matches", "/api/home", "/api/playlists", "/clips/sample.mp4"):
             r_priv = requests.get(f"{base}{priv_path}", headers={"Origin": hosted_origin}, timeout=5)
-            assert r_priv.status_code == 403, f"{priv_path} must block unauthenticated cross-origin GET"
+            assert r_priv.status_code == 401, f"{priv_path} must return 401 without token cross-origin"
 
-        # Pair and verify cross-origin GET with valid token succeeds
+        # Pair (sending cloud_token & cloud_user_id) and verify tiered cross-origin access
         r_code = requests.post(f"{base}/api/companion/pair-code", json={}, headers={"Origin": base}, timeout=5)
         code = r_code.json()["code"]
         r_pair = requests.post(
             f"{base}/api/companion/pair",
-            json={"code": code},
+            json={"code": code, "cloud_token": "secret_cloud_tok_xyz", "cloud_user_id": "usr_discord_123"},
             headers={"Origin": hosted_origin},
             timeout=5,
         )
+        assert r_pair.status_code == 200
         tok = r_pair.json()["token"]
+        assert "secret_cloud_tok_xyz" not in r_pair.text
+        assert r_pair.json()["cloud_user_id"] == "usr_discord_123"
+
+        # Ping & capabilities expose cloud_user_id but NEVER cloud_token
+        r_ping2 = requests.get(
+            f"{base}/api/companion/ping",
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+            timeout=5,
+        )
+        assert r_ping2.status_code == 200
+        assert r_ping2.json()["cloud_user_id"] == "usr_discord_123"
+        assert "secret_cloud_tok_xyz" not in r_ping2.text
+
+        r_caps_ok = requests.get(
+            f"{base}/api/capabilities",
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+            timeout=5,
+        )
+        assert r_caps_ok.status_code == 200
+        assert r_caps_ok.json()["cloud_user_id"] == "usr_discord_123"
+        assert "secret_cloud_tok_xyz" not in r_caps_ok.text
+
+        r_status_ok = requests.get(
+            f"{base}/api/status",
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+            timeout=5,
+        )
+        assert r_status_ok.status_code == 200
 
         r_notes_ok = requests.get(
             f"{base}/api/notes",
@@ -495,7 +528,52 @@ def test_server_dns_rebinding_cors_get_auth_and_security_headers(tmp_path: Path)
             timeout=5,
         )
         assert r_clip_ok.status_code == 200
+        assert r_clip_ok.headers.get("Access-Control-Allow-Origin") == hosted_origin
+        assert r_clip_ok.headers.get("Access-Control-Allow-Credentials") is None
         assert r_clip_ok.content == b"FAKE_MP4_DATA"
+
+        # Tiered allowlist: local-only endpoints STAY 403 cross-origin even with a valid token!
+        for local_only_path, body in (
+            ("/api/companion/pair-code", {}),
+            ("/api/companion/pair-start", {}),
+            ("/api/onboarding", {"action": "install_ffmpeg", "consent": True}),
+            ("/api/onboarding", {"action": "install_fast_fbneo", "consent": True}),
+            ("/api/onboarding", {"action": "register_uri"}),
+            ("/api/insights/run", {"kind": "habits"}),
+        ):
+            r_lo = requests.post(
+                f"{base}{local_only_path}",
+                json=body,
+                headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+                timeout=5,
+            )
+            assert r_lo.status_code == 403, f"{local_only_path} ({body}) must stay local-only (403)"
+
+        # Cross-origin onboarding metadata save + settings PATCH + Content-Type 415 enforcement
+        r_onb_save = requests.post(
+            f"{base}/api/onboarding",
+            json={"action": "save", "username": "akuma_user", "completed": True},
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+            timeout=5,
+        )
+        assert r_onb_save.status_code == 200
+
+        r_bad_ct = requests.post(
+            f"{base}/api/annotations",
+            data="not json",
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok, "Content-Type": "text/plain"},
+            timeout=5,
+        )
+        assert r_bad_ct.status_code == 415
+
+        r_patch_set = requests.patch(
+            f"{base}/api/settings",
+            json={"disk_cache_cap_gb": 6.0},
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+            timeout=5,
+        )
+        assert r_patch_set.status_code == 200
+        assert r_patch_set.json()["disk_cache_cap_gb"] == 6.0
 
         # 4d. Security headers on HTML, JSON, and static JS assets
         r_html = requests.get(f"{base}/", timeout=5)

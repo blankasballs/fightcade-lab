@@ -56,8 +56,8 @@ def test_unified_modal_markup_replaces_goal_modal():
 def test_mental_model_copy_consistent_in_home_and_playlists():
     home_src = HOME_JS.read_text(encoding="utf-8")
     playlists_src = PLAYLISTS_JS.read_text(encoding="utf-8")
-    focus_copy = "Pinned playlists (max 3) — your current training priorities."
-    pl_copy = "All playlists — watch, practice in Takeover, or pin any as an Active Focus."
+    focus_copy = "Pinned playlists (max 3): your current training priorities."
+    pl_copy = "All playlists: watch, practice in Takeover, or pin any as an Active Focus."
     assert focus_copy in home_src
     assert focus_copy in playlists_src
     assert pl_copy in home_src

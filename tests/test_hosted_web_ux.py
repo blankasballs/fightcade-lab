@@ -99,7 +99,7 @@ const sandbox = {{
     addEventListener: () => {{}},
   }},
   HTMLVideoElement: {{ prototype: {{}} }},
-  localStorage: {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }},
+  localStorage: (() => {{ const _m = Object.create(null); return {{ getItem: (k) => (k in _m ? _m[k] : null), setItem: (k, v) => {{ _m[k] = String(v); }}, removeItem: (k) => {{ delete _m[k]; }} }}; }})(),
   Date, Intl, Set, Map, Math, Number, String, Array, Object, Boolean, JSON, Promise, URLSearchParams, encodeURIComponent, decodeURIComponent,
   setInterval: () => 1, clearInterval: () => {{}}, setTimeout: () => 0, clearTimeout: () => {{}},
   syncThemeUi: () => {{}},
@@ -161,20 +161,34 @@ def test_hosted_home_hero_signed_out_and_signed_in_vs_local_wizard():
     renderHomeWorkbench();
     const signedOutHtml = _elements["homeContent"].innerHTML;
 
-    // 2. Signed-in hosted web (Companion not connected, 2 shared clips)
-    state.auth = { authenticated: true, user: { discord_username: "AkumaMain" }, quota: null };
+    // 2. Signed-in hosted web (Companion offline, 2 shared clips)
+    state.auth = { authenticated: true, user: { user_id: "usr_akuma", discord_username: "AkumaMain" }, quota: null };
     state.homeData.pulse = { notes_total: 2, matchups_count: 2, untriaged_marks: 0, latest_insight: null };
     state.companionConnected = false;
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+    state.companionAccountMismatch = false;
     renderHomeWorkbench();
     const signedInNoCompHtml = _elements["homeContent"].innerHTML;
 
-    // 3. Signed-in hosted web (Companion connected, 0 shared clips)
+    // 2b. Signed-in hosted web (Companion reachable, unpaired -> Connect Companion CTA + permission note, no offline hint)
+    state.companionBridge = { connected: false, reachable: true, install_id: "fc_1", cloud_user_id: null };
+    renderHomeWorkbench();
+    const signedInReachableHtml = _elements["homeContent"].innerHTML;
+
+    // 2c. Signed-in hosted web (Account mismatch -> Reconnect Companion for AkumaMain)
+    state.companionAccountMismatch = true;
+    renderHomeWorkbench();
+    const signedInMismatchHtml = _elements["homeContent"].innerHTML;
+
+    // 3. Signed-in hosted web (Companion bound with token, 0 local matches -> desktop First-Run username input!)
+    state.companionAccountMismatch = false;
     state.companionConnected = true;
+    localStorage.setItem("fc_companion_token", "fcl_bound_tok");
     state.homeData.pulse = { notes_total: 0, matchups_count: 0, untriaged_marks: 0, latest_insight: null };
     renderHomeWorkbench();
     const signedInCompHtml = _elements["homeContent"].innerHTML;
 
-    return { signedOutHtml, signedInNoCompHtml, signedInCompHtml };
+    return { signedOutHtml, signedInNoCompHtml, signedInReachableHtml, signedInMismatchHtml, signedInCompHtml };
         """,
     )
     res = _run_node(hosted_script)
@@ -201,19 +215,30 @@ def test_hosted_home_hero_signed_out_and_signed_in_vs_local_wizard():
     assert "homeFirstRunProcessLatest" not in si_no
     assert "FIGHTCADE LAB · CLOUD" in si_no
     assert "Welcome back, AkumaMain" in si_no
-    assert "Get Windows Companion →" in si_no
+    assert "Download Windows Companion →" in si_no
+    assert "Brave users: allow Shields for this site" in si_no
     assert "Open My Shared Clips →" in si_no
     assert "Active Focuses" in si_no
     assert "Playlists" in si_no
     assert "Matchup Notebook" in si_no
     assert "2 saved moments across 2 matchups" in si_no
-    # Hosted hero section itself must have zero em dashes
     si_hero_only = si_no.split("workbench-grid")[0]
     assert "—" not in si_hero_only and "&mdash;" not in si_hero_only.lower()
 
+    si_reach = res["signedInReachableHtml"]
+    assert 'href="fightcadelab://pair"' in si_reach
+    assert "Connect Companion" in si_reach
+    assert "Click Allow." in si_reach
+    assert "Brave users" not in si_reach
+
+    si_mis = res["signedInMismatchHtml"]
+    assert "Reconnect Companion for AkumaMain" in si_mis
+    assert 'href="fightcadelab://pair"' in si_mis
+
     si_comp = res["signedInCompHtml"]
-    assert "Get Windows Companion →" not in si_comp
+    assert "Download Windows Companion →" not in si_comp
     assert "Open My Shared Clips →" not in si_comp
+    assert 'id="homeFirstUser"' in si_comp
     assert "Active Focuses" in si_comp
 
     # Local Companion First-Run Wizard must remain intact!
@@ -338,3 +363,109 @@ def test_hosted_notes_empty_states_signed_out_and_signed_in():
     )
     local_res = _run_node(local_script)
     assert "Pin moments inside Replay Studio!" in local_res["localNotesHtml"]
+
+
+def test_unified_bridge_pair_code_strip_logout_isolation_and_blob_revocation():
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+
+const store = Object.create(null);
+const replacedUrls = [];
+const revokedBlobs = [];
+const fetchLog = [];
+let blobSeq = 0;
+
+const sandbox = {{
+  console,
+  window: {{
+    __FC_BOOTSTRAP__: {{ mode: "hosted_web", companionBase: "http://127.0.0.1:8765" }},
+    location: {{ origin: "https://fightcadelab.com", pathname: "/pair", search: "?code=secretcode99", hash: "" }},
+    history: {{ replaceState(_s, _t, url) {{ replacedUrls.push(String(url)); }} }},
+    addEventListener() {{}},
+  }},
+  document: {{
+    documentElement: {{ getAttribute: () => "dark" }},
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {{}},
+  }},
+  localStorage: {{
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => {{ store[k] = String(v); }},
+    removeItem: (k) => {{ delete store[k]; }},
+  }},
+  URL: {{
+    createObjectURL: () => `blob:https://fightcadelab.com/obj-${{++blobSeq}}`,
+    revokeObjectURL: (u) => {{ revokedBlobs.push(String(u)); }},
+  }},
+  fetch: async (url, opts) => {{
+    fetchLog.push({{ url: String(url), headers: (opts && opts.headers) || {{}}, method: (opts && opts.method) || "GET" }});
+    if (String(url).includes("/replays/")) {{
+      return {{ ok: true, status: 200, blob: async () => ({{ size: 128 }}) }};
+    }}
+    if (String(url).includes("/api/auth/companion-token")) {{
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, token: "cloud_tok_1" }}) }};
+    }}
+    if (String(url).includes("/api/companion/pair")) {{
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, token: "fcl_local_tok_1", install_id: "fc_1", cloud_user_id: "usr_a" }}) }};
+    }}
+    if (String(url).includes("/api/companion/ping")) {{
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, token_valid: true, install_id: "fc_1", cloud_user_id: "usr_a" }}) }};
+    }}
+    if (String(url).includes("/api/capabilities")) {{
+      return {{ ok: true, status: 200, json: async () => ({{ ok: true, mode: "local_companion", can_takeover: true, can_render: true }}) }};
+    }}
+    return {{ ok: true, status: 200, json: async () => ({{ ok: true }}) }};
+  }},
+  Date, Intl, Set, Map, Math, Number, String, Array, Object, Boolean, JSON, Promise, URLSearchParams, encodeURIComponent, decodeURIComponent,
+  setTimeout: () => 0, clearTimeout: () => {{}},
+  navigateTo: () => {{}},
+  toast: () => {{}},
+  updateStatusPillUi: () => {{}},
+  renderStatusPopover: () => {{}},
+  _replacedUrls: replacedUrls,
+  _revokedBlobs: revokedBlobs,
+  _fetchLog: fetchLog,
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({json.dumps(str(STATE_JS))}, "utf8"), sandbox);
+
+(async () => {{
+  const out = await vm.runInContext(`(async () => {{
+    state.auth = {{ authenticated: true, user: {{ user_id: "usr_a", discord_username: "Alice" }} }};
+    await handleBrowserPairRoute("secretcode99");
+    const boundAfterPair = isCompanionBound();
+    const firstReplace = _replacedUrls[0];
+
+    // Fetch two round videos into same slot -> second revokes first!
+    const b1 = await resolveMediaSrc("/replays/q1/r01.mp4", "studio_round");
+    const b2 = await resolveMediaSrc("/replays/q1/r02.mp4", "studio_round");
+
+    // Sign out clears token + revokes remaining blobs + unbinds!
+    await logoutAccount();
+    return {{
+      boundAfterPair,
+      firstReplace,
+      b1,
+      b2,
+      tokenAfterLogout: getCompanionToken(),
+      boundAfterLogout: isCompanionBound(),
+      revokedBlobs: _revokedBlobs,
+      mediaFetchHeaders: _fetchLog.filter(f => f.url.includes("/replays/")).map(f => f.headers),
+    }};
+  }})()`, sandbox);
+  console.log(JSON.stringify(out));
+}})();
+"""
+    res = _run_node(script)
+    assert res["firstReplace"] == "/"
+    assert res["boundAfterPair"] is True
+    assert res["b1"].startswith("blob:")
+    assert res["b2"].startswith("blob:")
+    assert res["b1"] in res["revokedBlobs"]
+    assert res["b2"] in res["revokedBlobs"]
+    assert res["tokenAfterLogout"] == ""
+    assert res["boundAfterLogout"] is False
+    assert res["mediaFetchHeaders"][0]["X-Fightcade-Lab-Token"] == "fcl_local_tok_1"
