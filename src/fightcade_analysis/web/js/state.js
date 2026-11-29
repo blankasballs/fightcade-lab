@@ -1526,10 +1526,35 @@ function _handleCompanionDisconnect() {
   }
 }
 
+const _COMPANION_ONLY_API_PREFIXES = [
+  "/api/share/",
+  "/api/takeover",
+  "/api/matches/process",
+  "/api/matches/refresh",
+  "/api/queue/",
+  "/api/watcher/",
+  "/api/onboarding",
+  "/api/companion/",
+];
+
+function _isCompanionOnlyApiPath(url) {
+  const clean = String(url || "").split("?")[0].trim();
+  if (!clean) return false;
+  return _COMPANION_ONLY_API_PREFIXES.some(p =>
+    p.endsWith("/") ? clean.startsWith(p) : (clean === p || clean.startsWith(`${p}/`))
+  );
+}
+
 async function api(url, opts = {}) {
   const { cloudOnly = false, ...fetchOpts } = opts || {};
   if (!cloudOnly && isCompanionBound() && _isWorkbenchApiPath(url)) {
     return companionApi(url, fetchOpts);
+  }
+  if (!cloudOnly && !isLocalWorkbenchActive() && _isCompanionOnlyApiPath(url)) {
+    const err = new Error("This action requires the Fightcade Lab Windows Companion to be running and connected.");
+    err.status = 400;
+    err.code = "companion_required";
+    throw err;
   }
   const cleanPath = String(url || "").split("?")[0];
   const res = await fetch(apiUrl(url), {
@@ -1647,12 +1672,6 @@ function buildCompanionTakeoverUri(payload) {
 }
 
 function syncModeAndStatusChrome() {
-  const badge = document.getElementById("modeBadge");
-  if (badge) {
-    if (!isHostedMode()) badge.textContent = "3S · Local";
-    else if (isCompanionBound()) badge.textContent = "3S · Desktop";
-    else badge.textContent = "3S · Web";
-  }
   const statusWrap = document.querySelector(".status-wrap");
   if (statusWrap) {
     const showStatus = !isHostedMode() || Boolean(state.auth && state.auth.authenticated);
@@ -3057,6 +3076,34 @@ function renderShareModal() {
   const errHtml = sm.error ? `<div class="share-error-box">${esc(sm.error)}</div>` : "";
   const dlLabel = dlBusy ? `<span class="btn-spin" aria-hidden="true"></span>Preparing MP4...` : "Download MP4 locally";
 
+  if (!localWorkbench && !hasLiveLink) {
+    const mobile = typeof isMobileDevice === "function" ? isMobileDevice() : false;
+    const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
+    const bodyCopy = mobile
+      ? "Create share clips from your Windows PC. Open fightcadelab.com on your PC with the Windows Companion running to clip and share moments."
+      : "Requires the Fightcade Lab Windows Companion on your PC to clip and publish shareable links.";
+    const actionsRow = mobile
+      ? `<div class="row" style="justify-content:flex-end; gap:8px;">
+           <button type="button" class="sm" onclick="closeShareBundleModal()">Close</button>
+         </div>`
+      : `<div class="row" style="gap:8px; flex-wrap:wrap;">
+           <a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>
+           <a class="btn-link sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>
+           <button type="button" class="sm" onclick="closeShareBundleModal()">Close</button>
+         </div>`;
+    body.innerHTML = `
+      <div class="share-modal-stack">
+        ${subtitle ? `<div class="share-subtitle">${esc(subtitle)}</div>` : ""}
+        <p style="margin:0; font-size:13.5px; color:var(--text-body); line-height:1.5;">
+          ${esc(bodyCopy)}
+        </p>
+        ${actionsRow}
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    return;
+  }
+
   if (!connected && !cloudOnlyManage) {
     // State C — Cloud Account Not Connected Yet
     body.innerHTML = `
@@ -3109,7 +3156,7 @@ function renderShareModal() {
           <button type="button" class="sm primary" onclick="copyActiveShareLink()">Copy Link</button>
           <a class="btn-link sm" href="${esc(safeHref(shareUrl))}" target="_blank" rel="noopener">↗ Open</a>
         </div>
-        ${cloudOnlyManage ? "" : controlsHtml}
+        ${controlsHtml}
         ${errHtml}
         <div class="share-lifecycle-row">
           <div class="row" style="gap:6px;">
@@ -3120,9 +3167,9 @@ function renderShareModal() {
               ${busy && sm.busyAction === "revoke" ? `<span class="btn-spin" aria-hidden="true"></span>Revoking...` : "🔒 Revoke Link"}
             </button>
           </div>
-          ${cloudOnlyManage ? "" : `<button id="btnSaveShareSettings" type="button" class="sm emerald" data-tip="Save settings and mint a fresh link (invalidates the old URL)" onclick="publishActiveShareMoment(true)" ${busy ? "disabled" : ""}>
+          <button id="btnSaveShareSettings" type="button" class="sm emerald" data-tip="Save settings and mint a fresh link (invalidates the old URL)" onclick="publishActiveShareMoment(true)" ${busy ? "disabled" : ""}>
             ${busy && sm.busyAction === "save" ? `<span class="btn-spin" aria-hidden="true"></span>Updating...` : "Save &amp; Update Link"}
-          </button>`}
+          </button>
         </div>
         <div class="share-footer-row">
           <span>Unlisted link · Anyone with the link can view</span>
@@ -3329,28 +3376,57 @@ async function publishActiveShareMoment(isSettingsSave = false) {
   renderShareModal();
 
   try {
-    const res = await _postShareJson("/api/share/publish", {
-      moment_id: it.id || it.item_id || "",
-      source: it.source || (isResp ? "takeover_response" : "annotation"),
-      is_response_clip: isResp,
-      response_clip_url: it.response_clip_url || "",
-      response_overlay_url: it.response_overlay_url || "",
-      cloud_moment_id: it.cloud_moment_id || "",
-      quark_id: it.quark_id || "",
-      round_id: Number(it.round_id || 1),
-      perspective: Number(it.perspective || 1),
-      start_gf: startGf,
-      end_gf: endGf,
-      anchor_gf: anchorGf || startGf,
-      kind: it.kind || "note",
-      title: String(it.title || it.label || "").slice(0, 160),
-      note: String(it.note || "").slice(0, 2000),
-      tags: Array.isArray(it.tags) ? it.tags : [],
-      shared_caption: String(sm.caption || "").trim(),
-      include_note_on_share: Boolean(sm.includeNote),
-      hide_player_names: Boolean(sm.hideNames),
-      rotate_share_token: Boolean(isSettingsSave),
-    });
+    const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+    let res = null;
+    if (!localWorkbench && isSettingsSave) {
+      const cmId = String(it.cloud_moment_id || it.id || it.item_id || "").trim();
+      if (!cmId) throw new Error("Missing cloud moment ID.");
+      const raw = await api(`/api/moments/${encodeURIComponent(cmId)}`, {
+        method: "PATCH",
+        cloudOnly: true,
+        body: JSON.stringify({
+          visibility: "unlisted",
+          shared_caption: String(sm.caption || "").trim(),
+          include_note_on_share: Boolean(sm.includeNote),
+          hide_player_names: Boolean(sm.hideNames),
+          rotate_share_token: true,
+        }),
+      });
+      const cm = (raw && raw.moment) || {};
+      res = {
+        cloud_moment_id: cm.id || cmId,
+        cloud_share_token: cm.share_token || it.cloud_share_token || null,
+        cloud_share_url: cm.share_url || (cm.share_token ? `${window.location.origin}/m/${cm.share_token}` : it.cloud_share_url || null),
+        cloud_visibility: cm.visibility || "unlisted",
+        shared_caption: cm.shared_caption ?? sm.caption,
+        include_note_on_share: Boolean(cm.include_note_on_share ?? sm.includeNote),
+        hide_player_names: Boolean(cm.hide_player_names ?? sm.hideNames),
+        local_moment_id: it.id || it.item_id || cmId,
+      };
+    } else {
+      res = await _postShareJson("/api/share/publish", {
+        moment_id: it.id || it.item_id || "",
+        source: it.source || (isResp ? "takeover_response" : "annotation"),
+        is_response_clip: isResp,
+        response_clip_url: it.response_clip_url || "",
+        response_overlay_url: it.response_overlay_url || "",
+        cloud_moment_id: it.cloud_moment_id || "",
+        quark_id: it.quark_id || "",
+        round_id: Number(it.round_id || 1),
+        perspective: Number(it.perspective || 1),
+        start_gf: startGf,
+        end_gf: endGf,
+        anchor_gf: anchorGf || startGf,
+        kind: it.kind || "note",
+        title: String(it.title || it.label || "").slice(0, 160),
+        note: String(it.note || "").slice(0, 2000),
+        tags: Array.isArray(it.tags) ? it.tags : [],
+        shared_caption: String(sm.caption || "").trim(),
+        include_note_on_share: Boolean(sm.includeNote),
+        hide_player_names: Boolean(sm.hideNames),
+        rotate_share_token: Boolean(isSettingsSave),
+      });
+    }
 
     const patch = {
       cloud_moment_id: res.cloud_moment_id,

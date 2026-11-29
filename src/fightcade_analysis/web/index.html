@@ -35,9 +35,56 @@
       <a href="#home" class="brand" data-tip="Go to Home Workbench" onclick="event.preventDefault(); navigateTo('home');">
         <span id="statusDot" class="dot"></span>
         <span class="brand-title">Fightcade Lab</span>
-        <img class="brand-icon" src="/assets/img/icon-192.png" alt="" width="52" height="52" />
+        <span class="brand-logo-wrap">
+          <img class="brand-icon" src="/assets/img/icon-192.png" alt="" width="52" height="52" />
+          <svg class="brand-fx-svg" viewBox="0 0 192 192" aria-hidden="true">
+            <defs>
+              <clipPath id="brandCrtClip">
+                <path d="M 58 41 L 111 43 Q 117 44 116 50 L 110 81 Q 108 88 101 88 L 52 86 Q 45 85 46 78 L 51 47 Q 52 41 58 41 Z" />
+              </clipPath>
+              <clipPath id="brandFlaskClip">
+                <path d="M 139 104 L 155 104 L 155 126 L 180 181 Q 182 185 177 185 L 115 185 Q 110 185 112 181 L 139 126 Z" />
+              </clipPath>
+              <filter id="brandCrtHalo" x="-55%" y="-55%" width="210%" height="210%">
+                <feGaussianBlur stdDeviation="11" />
+              </filter>
+              <radialGradient id="brandCrtScreenGrad" cx="48%" cy="48%" r="66%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+                <stop offset="48%" stop-color="#bae6fd" stop-opacity="0.82" />
+                <stop offset="85%" stop-color="#38bdf8" stop-opacity="0.62" />
+                <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.38" />
+              </radialGradient>
+              <radialGradient id="brandCrtDriftHotspot" cx="50%" cy="50%" r="55%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42" />
+                <stop offset="65%" stop-color="#bae6fd" stop-opacity="0.16" />
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <path class="brand-crt-halo" d="M 58 41 L 111 43 Q 117 44 116 50 L 110 81 Q 108 88 101 88 L 52 86 Q 45 85 46 78 L 51 47 Q 52 41 58 41 Z" fill="#7dd3fc" filter="url(#brandCrtHalo)" />
+            <g clip-path="url(#brandCrtClip)">
+              <rect class="brand-crt-screen" x="42" y="38" width="80" height="54" fill="url(#brandCrtScreenGrad)" />
+              <ellipse class="brand-crt-drift" cx="80" cy="64" rx="46" ry="32" fill="url(#brandCrtDriftHotspot)" />
+              <rect class="brand-crt-flash" x="44" y="61" width="76" height="6" fill="#ffffff" />
+            </g>
+            <g clip-path="url(#brandFlaskClip)">
+              <ellipse class="brand-flask-meniscus" cx="146" cy="150.5" rx="19.5" ry="2.6" fill="#ffffff" />
+              <circle class="brand-boil s1" cx="131" cy="158" r="2.1" fill="#ffffff" />
+              <circle class="brand-boil s2" cx="137" cy="161" r="2.5" fill="#e0f2fe" />
+              <circle class="brand-boil s3" cx="143" cy="157" r="1.8" fill="#ffffff" />
+              <circle class="brand-boil s4" cx="149" cy="160" r="2.6" fill="#ffffff" />
+              <circle class="brand-boil s5" cx="155" cy="158" r="2.0" fill="#e0f2fe" />
+              <circle class="brand-boil s6" cx="161" cy="159" r="1.8" fill="#ffffff" />
+              <circle class="brand-boil s7" cx="146" cy="163" r="1.9" fill="#bae6fd" />
+              <circle class="brand-boil s8" cx="139" cy="156" r="1.6" fill="#ffffff" />
+              <circle class="brand-boil s9" cx="153" cy="156" r="1.7" fill="#ffffff" />
+              <circle class="brand-pop p1" cx="134" cy="149" r="2.3" fill="none" stroke="#ffffff" stroke-width="1.2" />
+              <circle class="brand-pop p2" cx="146" cy="148.5" r="2.7" fill="none" stroke="#ffffff" stroke-width="1.2" />
+              <circle class="brand-pop p3" cx="157" cy="149" r="2.2" fill="none" stroke="#e0f2fe" stroke-width="1.1" />
+              <circle class="brand-pop p4" cx="141" cy="149.5" r="2.0" fill="none" stroke="#ffffff" stroke-width="1.1" />
+            </g>
+          </svg>
+        </span>
       </a>
-      <span id="modeBadge" class="mode-badge" data-tip="Active game &amp; connection mode">3S · Local</span>
       <div id="studioBreadcrumb" class="studio-crumb hidden">
         <span class="crumb-sep"></span>
         <button id="btnBack" type="button" class="sm crumb-back" data-tip="Return to previous view" onclick="goBackFromStudio()">

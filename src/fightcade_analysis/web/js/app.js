@@ -160,10 +160,8 @@ function syncTopNav() {
 
   const crumb = document.getElementById("studioBreadcrumb");
   const crumbMatchup = document.getElementById("crumbMatchup");
-  const modeBadge = document.getElementById("modeBadge");
   if (crumb) crumb.classList.toggle("hidden", !showCrumb);
   if (crumbMatchup) crumbMatchup.classList.toggle("hidden", !inReport);
-  if (modeBadge) modeBadge.classList.toggle("hidden", showCrumb);
 
   if (showCrumb) {
     const backLabels = { home: "Home", matches: "Matches", notes: "Notes", playlists: "Playlists", insights: "Insights", about: "About" };

@@ -165,6 +165,13 @@ function updateStatusPillUi() {
   const linkState = _resolvePopoverLinkState(caps);
   const phase = String(w.phase || "idle");
 
+  const brandEl = typeof document !== "undefined" && document.querySelector ? document.querySelector(".brand") : null;
+  if (brandEl && brandEl.classList) {
+    const isLocalBound = linkState.startsWith("bound_");
+    const isProcessingLogo = isLocalBound && (activeJobs.length > 0 || phase === "scanning" || phase === "waiting_replay");
+    brandEl.classList.toggle("is-processing", isProcessingLogo);
+  }
+
   const isErr = linkState === "bound_error";
   const isOffline = ["offline_linked", "offline_new", "mobile_cloud", "signed_out"].includes(linkState);
   const isBusy = !isErr && !isOffline && linkState !== "bound_healthy";

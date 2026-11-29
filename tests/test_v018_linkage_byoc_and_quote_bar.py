@@ -572,7 +572,7 @@ companionApi("/api/share/publish", { method: "POST", body: "{}" }).catch(e => { 
 });
 `, sandbox);
 """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"Node error: {proc.stderr}\nStdout: {proc.stdout}"
     res = json.loads(proc.stdout.strip())
 
