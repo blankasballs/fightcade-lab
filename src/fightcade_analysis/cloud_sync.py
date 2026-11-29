@@ -397,10 +397,25 @@ def sync_metadata_with_cloud(
         except Exception:  # noqa: BLE001
             res_data = {"ok": False, "error": f"HTTP {status}"}
         if status >= 400 or not isinstance(res_data, dict) or res_data.get("ok") is False:
+            err_text = str((res_data or {}).get("error") or f"Sync failed (HTTP {status})")
+            if status >= 500:
+                try:
+                    from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report
+
+                    record_companion_error("cloud_sync_5xx", err_text, context={"status_code": status})
+                    send_diagnostic_report(
+                        data_root,
+                        source="companion",
+                        event_kind="cloud_sync_5xx",
+                        extra={"status_code": status, "error": err_text},
+                        manual=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return {
                 "ok": False,
                 "status_code": status,
-                "error": str((res_data or {}).get("error") or f"Sync failed (HTTP {status})"),
+                "error": err_text,
             }
 
         server_time = str(res_data.get("server_time") or _utc_now_iso())

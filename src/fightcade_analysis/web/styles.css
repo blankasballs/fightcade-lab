@@ -2976,3 +2976,45 @@ html[data-theme="light"] .coaching-replies-thread {
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
+
+/* DIAGNOSTICS CONTROLS & BUG REPORT PREVIEW */
+.pop-diag-controls {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.pop-diag-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.pop-diag-toggle-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+  cursor: pointer;
+}
+.pop-diag-hint {
+  font-size: 11px;
+  color: var(--muted-dim);
+  line-height: 1.35;
+  margin-top: 4px;
+}
+.bug-preview-pre {
+  margin: 0;
+  padding: 9px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

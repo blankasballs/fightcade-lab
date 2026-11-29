@@ -420,6 +420,7 @@
         <div class="about-section">
           <h2>Local-first and respectful of Fightcade</h2>
           <p>Your replays, notes, and savestates stay on your machine. Cloud sharing on <code>fightcadelab.com</code> is optional and only stores short clips you choose to share, which you can revoke at any time. The companion never touches live netplay, never injects into running matches, and does not bundle ROMs.</p>
+          <p>To catch crashes and bugs quickly, Fightcade Lab sends redacted error-only diagnostic reports by default with zero match, handle, or note tracking. You can turn automatic error reports off with one click in Status &rarr; Setup &amp; Diagnostics.</p>
         </div>
 
         <div id="aboutDecentralized" class="about-section">
@@ -756,6 +757,7 @@
       <div style="font-size:13px; color:var(--text-body); display:flex; flex-direction:column; gap:8px;">
         <p style="margin:0;"><strong>No ROMs Hosted:</strong> Fightcade Lab never hosts or distributes copyrighted arcade ROMs or emulator binaries. Shared clips are short user-captured study clips (6–15s).</p>
         <p style="margin:0;"><strong>Privacy &amp; Portability:</strong> Moments and playlists are private by default (with optional unlisted share links). Signed-in users can export all data as JSON or delete their account and clips anytime.</p>
+        <p style="margin:0;"><strong>Error Diagnostics:</strong> Redacted error-only crash reports are enabled by default (never tracking matches, handles, or notes) and can be disabled with one click in Status &rarr; Setup &amp; Diagnostics. Reports expire after 30 days and are deleted with your account.</p>
         <p style="margin:0;"><strong>Takedowns / DMCA:</strong> Use the quiet <strong>Report</strong> button on any shared link or email <a id="termsDmcaEmail" href="mailto:dmca@fightcadelab.com">dmca@fightcadelab.com</a> with the exact link for prompt removal.</p>
         <p style="margin:0;"><strong>License:</strong> Fightcade Lab is open-source under <code>AGPL-3.0-or-later</code>.</p>
       </div>
@@ -784,6 +786,36 @@
         <button class="ghost sm" onclick="closeByocModal()">✕</button>
       </div>
       <div id="byocModalBody"></div>
+    </div>
+  </div>
+
+  <!-- SEND BUG REPORT MODAL -->
+  <div id="bugReportModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeBugReportModal()">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="row-between" style="margin-bottom:10px;">
+        <strong>Send Bug Report</strong>
+        <button type="button" class="ghost sm" onclick="closeBugReportModal()">✕</button>
+      </div>
+      <div class="form-stack">
+        <div style="font-size:12.5px; color:var(--muted); line-height:1.45;">
+          Sends redacted crash and error diagnostics only. User paths, auth tokens, handles, and study notes are never included.
+        </div>
+        <label class="field-lbl">
+          <span>What were you doing when this happened? (optional)</span>
+          <input id="bugReportNoteInput" class="input" type="text" maxlength="500" autocomplete="off" placeholder="What were you doing when this happened? (optional)" />
+        </label>
+        <div>
+          <button id="btnBugPreviewToggle" type="button" class="pop-disclosure-btn" aria-expanded="false" onclick="toggleBugReportPreview()">▸ Preview redacted payload</button>
+          <div id="bugReportPreviewWrap" class="hidden" style="margin-top:6px;">
+            <pre id="bugReportPreviewPre" class="bug-preview-pre"></pre>
+          </div>
+        </div>
+        <div id="bugReportError" class="hidden" style="font-size:12px; color:var(--danger-fg, #fb7185);"></div>
+        <div class="row" style="justify-content:flex-end; gap:8px; margin-top:4px;">
+          <button type="button" class="sm ghost" onclick="closeBugReportModal()">Cancel</button>
+          <button id="btnSendBugReport" type="button" class="sm primary" onclick="submitBugReport()">Send Report</button>
+        </div>
+      </div>
     </div>
   </div>
 

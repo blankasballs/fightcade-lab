@@ -32,6 +32,7 @@ function closeModalByName(modalKey, opts = {}) {
   if (modalKey === "add_to_pl" && typeof closeAddToPlaylistModal === "function") return closeAddToPlaylistModal(opts);
   if (modalKey === "companion" && typeof closeCompanionModal === "function") return closeCompanionModal(opts);
   if (modalKey === "report" && typeof closeReportModal === "function") return closeReportModal(opts);
+  if (modalKey === "bug_report" && typeof closeBugReportModal === "function") return closeBugReportModal(opts);
   if (modalKey === "terms" && typeof closeTermsModal === "function") return closeTermsModal(opts);
   if (modalKey === "graduated" && typeof closeGraduatedModal === "function") return closeGraduatedModal(opts);
 }
@@ -707,6 +708,7 @@ document.addEventListener("keydown", e => {
     if (!document.getElementById("addToPlModal")?.classList.contains("hidden")) { closeAddToPlaylistModal(); return; }
     if (!document.getElementById("companionModal")?.classList.contains("hidden")) { closeCompanionModal(); return; }
     if (!document.getElementById("reportModal")?.classList.contains("hidden")) { closeReportModal(); return; }
+    if (!document.getElementById("bugReportModal")?.classList.contains("hidden")) { closeBugReportModal(); return; }
     if (!document.getElementById("termsModal")?.classList.contains("hidden")) { closeTermsModal(); return; }
     if (!document.getElementById("shareBundleModal")?.classList.contains("hidden")) { closeShareBundleModal(); return; }
     if (!document.getElementById("byocModal")?.classList.contains("hidden")) { closeByocModal(); return; }
@@ -1180,6 +1182,39 @@ async function initApp() {
     if (activeLocal) pollJobs();
   }, 10000);
 }
+
+window.addEventListener("error", ev => {
+  try {
+    const msg = (ev && (ev.message || (ev.error && ev.error.message))) || "Uncaught script error";
+    const srcFile = (ev && ev.filename) ? String(ev.filename).split("/").pop().split("?")[0] : "";
+    const detail = {
+      message: String(msg).slice(0, 240),
+      file: srcFile.slice(0, 64),
+      line: Number(ev && ev.lineno) || 0,
+      col: Number(ev && ev.colno) || 0,
+    };
+    if (typeof recordDiagEvent === "function") {
+      recordDiagEvent("js_error", `${detail.file}:${detail.line} ${detail.message}`);
+    }
+    if (typeof sendAutoWebDiagnostic === "function") {
+      sendAutoWebDiagnostic("js_error", detail);
+    }
+  } catch (_) {}
+});
+
+window.addEventListener("unhandledrejection", ev => {
+  try {
+    const reason = ev && ev.reason;
+    const msg = (reason && reason.message) ? reason.message : String(reason || "Unhandled promise rejection");
+    const detail = { message: String(msg).slice(0, 240) };
+    if (typeof recordDiagEvent === "function") {
+      recordDiagEvent("unhandled_rejection", detail.message);
+    }
+    if (typeof sendAutoWebDiagnostic === "function") {
+      sendAutoWebDiagnostic("js_error", detail);
+    }
+  } catch (_) {}
+});
 
 window.addEventListener("popstate", handlePopState);
 window.addEventListener("hashchange", handleHashChange);

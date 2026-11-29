@@ -317,7 +317,9 @@ def test_hosted_mode_popover_and_pill_labels():
     assert "○ Offline" in res["hostedOfflineHtml"]
     assert "Open Setup Guide →" in res["hostedOfflineHtml"]
     assert "Replay Storage" not in res["hostedOfflineHtml"]
-    assert "Setup &amp; Diagnostics" not in res["hostedOfflineHtml"]
+    assert "Local Replay Cache" not in res["hostedOfflineHtml"]
+    assert "Setup &amp; Diagnostics" in res["hostedOfflineHtml"]
+    assert "Automatic error reports" not in res["hostedOfflineHtml"]  # collapsed by default
 
     assert res["hostedConnectedPill"] == "Companion Ready"
     assert "● Connected" in res["hostedConnectedHtml"]

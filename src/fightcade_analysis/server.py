@@ -47,6 +47,11 @@ from fightcade_analysis.cloud_sync import (
     schedule_metadata_sync,
     trigger_ondemand_metadata_sync,
 )
+from fightcade_analysis.diagnostics import (
+    collect_diagnostic_bundle,
+    is_diagnostics_enabled,
+    send_diagnostic_report,
+)
 from fightcade_analysis.clip_renderer import (
     DEFAULT_DATA_DIR,
     DEFAULT_FBNEO_EXE,
@@ -194,6 +199,7 @@ _CROSS_ORIGIN_GET_EXACT = frozenset(
         "/api/queue",
         "/api/settings",
         "/api/byoc/status",
+        "/api/diagnostics/preview",
     }
 )
 _CROSS_ORIGIN_MEDIA_PREFIXES = ("/replays/", "/responses/", "/clips/", "/share_exports/")
@@ -218,6 +224,7 @@ _CROSS_ORIGIN_POST_EXACT = frozenset(
         "/api/byoc/connect",
         "/api/byoc/sync",
         "/api/cloud/sync",
+        "/api/diagnostics/send",
     }
 )
 _CROSS_ORIGIN_PATCH_EXACT = frozenset({"/api/settings", "/api/byoc/settings"})
@@ -431,6 +438,7 @@ def compute_capabilities(
         "has_cloud_token": bool(pairing_st.get("has_cloud_token", False)),
         "cloud_user_id": pairing_st.get("cloud_user_id"),
         "cloud_base_url": str(pairing_st.get("cloud_base_url") or get_cloud_base_url()),
+        "send_diagnostics": is_diagnostics_enabled(data_root),
         "byoc": {
             "connected": bool(byoc_st.get("connected", False)),
             "bucket_name": byoc_st.get("bucket_name"),
@@ -995,8 +1003,14 @@ def make_handler(
                         "disk_cache": get_mobile_replays_disk_usage(data_root),
                         "pro_corpus_enabled": _is_pro_corpus_allowed(),
                         "stream_quota": proc_queue.stream_quota_status(),
+                        "send_diagnostics": is_diagnostics_enabled(data_root),
                     },
                 )
+                return
+
+            if req_path == "/api/diagnostics/preview":
+                bundle = collect_diagnostic_bundle(data_root, source="manual", event_kind="manual_bug_report")
+                self._send_json(HTTPStatus.OK, {"ok": True, "bundle": bundle})
                 return
 
             if req_path == "/api/home":
@@ -1355,6 +1369,7 @@ def make_handler(
                 "/api/byoc/connect",
                 "/api/byoc/sync",
                 "/api/cloud/sync",
+                "/api/diagnostics/send",
             }
             if req_path not in allowed_post and not m_ov and not m_pl_items and not m_pl_drills:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown API endpoint"}, close_conn=True)
@@ -1362,6 +1377,31 @@ def make_handler(
 
             payload = self._read_json_body(req_path=req_path)
             if payload is None:
+                return
+
+            if req_path == "/api/diagnostics/send":
+                user_note = str(payload.get("user_note") or "").strip()[:500]
+                raw_events = payload.get("web_events")
+                web_events = raw_events if isinstance(raw_events, list) else []
+                res = send_diagnostic_report(
+                    data_root,
+                    source="manual",
+                    event_kind="manual_bug_report",
+                    user_note=user_note,
+                    web_events=web_events,
+                    manual=True,
+                    async_send=False,
+                )
+                if not res.get("ok"):
+                    self._send_json(
+                        HTTPStatus.BAD_GATEWAY,
+                        {"ok": False, "error": str(res.get("error") or "Failed to send bug report")},
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "report_id": str(res.get("report_id") or "")},
+                )
                 return
 
             if req_path in ("/api/companion/pair-code", "/api/companion/pair-start"):
@@ -2047,6 +2087,12 @@ def make_handler(
                         return
                     clean_gb = 0.0 if raw_gb == 0 else max(0.5, round(raw_gb, 2))
                     updates["disk_cache_cap_gb"] = clean_gb
+                if "send_diagnostics" in payload:
+                    raw_diag = payload["send_diagnostics"]
+                    if not isinstance(raw_diag, bool):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "send_diagnostics must be a boolean"})
+                        return
+                    updates["send_diagnostics"] = raw_diag
                 if updates:
                     save_app_config(updates, data_dir=data_root)
                 if payload.get("prune_now") and "disk_cache_cap_gb" in updates:
@@ -2057,6 +2103,7 @@ def make_handler(
                         "ok": True,
                         "disk_cache_cap_gb": get_disk_cache_cap_gb(data_root),
                         "disk_cache": get_mobile_replays_disk_usage(data_root),
+                        "send_diagnostics": is_diagnostics_enabled(data_root),
                         "pruned": pruned,
                     },
                 )

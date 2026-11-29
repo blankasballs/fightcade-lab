@@ -219,6 +219,20 @@ function _renderPopoverActivitySection(jobsList) {
   `;
 }
 
+function _renderPopoverDiagnosticsControlsHtml() {
+  const diagEnabled = typeof isWebDiagnosticsEnabled === "function" ? isWebDiagnosticsEnabled() : true;
+  return `
+    <div class="pop-diag-controls">
+      <label class="pop-diag-toggle-row">
+        <input id="popDiagToggle" type="checkbox" ${diagEnabled ? "checked" : ""} onchange="event.stopPropagation(); setDiagnosticsEnabled(this.checked)" />
+        <span>Automatic error reports</span>
+      </label>
+      <div class="pop-diag-hint">Sends redacted crash and error details only. Never tracks matches, handles, or notes.</div>
+      <button id="btnPopBugReport" type="button" class="sm" style="margin-top:6px; width:100%;" onclick="event.stopPropagation(); closeStatusPopover(); openBugReportModal()">Send Bug Report</button>
+    </div>
+  `;
+}
+
 function buildStatusPopoverHtml() {
   const w = state.watcher || {};
   const caps = state.capabilities || {};
@@ -292,6 +306,16 @@ function buildStatusPopoverHtml() {
       `
       : "";
 
+    const hostedDiagOpen = Boolean(_popDiagnosticsOpen);
+    const hostedDiagHtml = `
+      <div class="pop-section">
+        <button type="button" class="pop-disclosure-btn" aria-expanded="${hostedDiagOpen ? "true" : "false"}" onclick="togglePopoverDiagnostics(event)">
+          <span>${hostedDiagOpen ? "▾" : "▸"} Setup &amp; Diagnostics</span>
+        </button>
+        ${hostedDiagOpen ? `<div class="pop-diag-body" onclick="event.stopPropagation()">${_renderPopoverDiagnosticsControlsHtml()}</div>` : ""}
+      </div>
+    `;
+
     return `
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:13.5px;">Desktop Companion</strong>
@@ -300,6 +324,7 @@ function buildStatusPopoverHtml() {
       <div class="pop-summary">${esc(summaryTxt)}</div>
       ${activityHtml}
       ${actionsHtml}
+      ${hostedDiagHtml}
     `;
   }
 
@@ -430,6 +455,7 @@ function buildStatusPopoverHtml() {
         ${popInstallFfmpegBtn}
         ${popRegisterUriBtn}
         ${(isDirectLocal && canRender) ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Process Latest Match</button>` : ""}
+        ${_renderPopoverDiagnosticsControlsHtml()}
         ${cloudConnected ? `<div style="margin-top:8px; text-align:right;">${reconnectAction}</div>` : ""}
       </div>
     `

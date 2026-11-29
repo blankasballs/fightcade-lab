@@ -360,6 +360,7 @@ class TakeoverManager:
         self._bake_fn = bake_fn
         self._lock = threading.Lock()
         self._active_proc: Any | None = None
+        self._stopped_pids: set[int] = set()
 
     def active_pid(self) -> int | None:
         with self._lock:
@@ -373,6 +374,10 @@ class TakeoverManager:
             self._active_proc = None
             return False
         try:
+            self._stopped_pids.add(int(proc.pid))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             proc.terminate()
             proc.wait(timeout=1.5)
         except Exception:  # noqa: BLE001
@@ -383,6 +388,63 @@ class TakeoverManager:
                 pass
         self._active_proc = None
         return True
+
+    def _spawn_crash_monitor(self, proc: Any, launch_exe: Path, method: str, launch_ts: float) -> None:
+        wait_fn = getattr(proc, "wait", None)
+        if not callable(wait_fn):
+            return
+        try:
+            pid = int(getattr(proc, "pid", 0) or 0)
+        except Exception:  # noqa: BLE001
+            pid = 0
+
+        def _monitor() -> None:
+            try:
+                rc = wait_fn()
+            except Exception:  # noqa: BLE001
+                return
+            with self._lock:
+                was_stopped = pid in self._stopped_pids
+                if was_stopped:
+                    self._stopped_pids.discard(pid)
+            if was_stopped or rc in (0, None):
+                return
+            try:
+                from fightcade_analysis.diagnostics import (
+                    find_recent_fbneo_crash_log,
+                    parse_fbneo_crash_report,
+                    record_companion_error,
+                    send_diagnostic_report,
+                )
+
+                crash_meta: dict[str, Any] = {}
+                crash_path = find_recent_fbneo_crash_log([launch_exe.parent, self.data_dir / "logs"], launch_ts)
+                if crash_path is not None:
+                    try:
+                        crash_meta = parse_fbneo_crash_report(crash_path.read_text(encoding="utf-8", errors="replace"))
+                    except OSError:
+                        crash_meta = {}
+                hex_rc = f"0x{(int(rc) & 0xFFFFFFFF):08X}" if isinstance(rc, int) else str(rc)
+                extra = {
+                    "returncode": int(rc) if isinstance(rc, int) else str(rc),
+                    "returncode_hex": hex_rc,
+                    "exe": launch_exe.name,
+                    "method": method,
+                }
+                record_companion_error("fbneo_crash", f"FBNeo exited with {hex_rc}", context={**extra, **crash_meta})
+                send_diagnostic_report(
+                    self.data_dir,
+                    source="fbneo",
+                    event_kind="fbneo_crash",
+                    fbneo_crash=crash_meta or None,
+                    extra=extra,
+                    manual=False,
+                    async_send=False,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_monitor, name=f"fc-takeover-watch-{pid}", daemon=True).start()
 
     def launch(self, raw_payload: dict[str, Any]) -> dict[str, Any]:
         req = validate_takeover_payload(raw_payload)
@@ -485,11 +547,26 @@ class TakeoverManager:
                                 else (s_gf + 20)
                             )
                             baked_ad_hoc = True
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        try:
+                            from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report
+
+                            record_companion_error("bake_error", exc, context={"method": "bake_drill_savestate"})
+                            send_diagnostic_report(
+                                self.data_dir,
+                                source="companion",
+                                event_kind="bake_error",
+                                extra={"error": f"{type(exc).__name__}: {exc}"},
+                                manual=False,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
 
         ensure_fbneo_config_inheritance(launch_exe, game_id=req["game_id"], data_dir=self.data_dir)
         env = os.environ.copy()
+        logs_dir = (self.data_dir / "logs").resolve()
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        env["FC_TAKEOVER_LOG"] = str((logs_dir / "takeover_last.log").resolve())
         if cached_fs.exists():
             lua_path = (
                 resolve_lua_script("replay_takeover.lua", game_id=req["game_id"], data_dir=self.data_dir)
@@ -593,10 +670,30 @@ class TakeoverManager:
             si.wShowWindow = 1  # SW_SHOWNORMAL
             popen_kwargs["startupinfo"] = si
 
+        import time as _time
+
+        launch_ts = _time.time()
         with self._lock:
             replaced = self._stop_previous_locked()
-            proc = self._popen_fn(cmd_str, **popen_kwargs)
+            try:
+                proc = self._popen_fn(cmd_str, **popen_kwargs)
+            except Exception as exc:
+                try:
+                    from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report
+
+                    record_companion_error("takeover_launch_error", exc, context={"exe": launch_exe.name, "method": method})
+                    send_diagnostic_report(
+                        self.data_dir,
+                        source="companion",
+                        event_kind="takeover_launch_error",
+                        extra={"error": f"{type(exc).__name__}: {exc}", "exe": launch_exe.name, "method": method},
+                        manual=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
             self._active_proc = proc
+        self._spawn_crash_monitor(proc, launch_exe, method, launch_ts)
 
         desktop_name, is_interactive = get_windows_desktop_name()
         warning = None

@@ -66,6 +66,28 @@ local SPEED_ENV_RAW     = tonumber(os.getenv("FC_SPEED")) or 1.0
 local SPEED_SCOPE_ENV   = string.lower(os.getenv("FC_SPEED_SCOPE") or "")
 local LOOP_DELAY_ENV    = os.getenv("FC_LOOP_DELAY") or ""
 local START_PAUSED_ENV  = os.getenv("FC_START_PAUSED") or ""
+local TAKEOVER_LOG_PATH = os.getenv("FC_TAKEOVER_LOG") or ""
+
+local _last_logged_lua_err = ""
+local function write_takeover_log(line, overwrite)
+  if TAKEOVER_LOG_PATH == "" then return end
+  pcall(function()
+    local f = io.open(TAKEOVER_LOG_PATH, overwrite and "w" or "a")
+    if f then
+      f:write(tostring(line) .. "\n")
+      f:close()
+    end
+  end)
+end
+
+local function log_lua_callback_error(hook_name, err)
+  local msg = tostring(err or "unknown")
+  local key = tostring(hook_name) .. ":" .. msg
+  if key == _last_logged_lua_err then return end
+  _last_logged_lua_err = key
+  local ts = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  write_takeover_log(string.format("[%s] lua_error hook=%s err=%s", ts, tostring(hook_name), msg), false)
+end
 
 local function decode_note_env(raw)
   if not raw or raw == "" then return "" end
@@ -745,6 +767,25 @@ end
 
 if bridge == nil then
   load_native_settings()
+end
+
+do
+  local ts = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  local spd = SPEED_PRESETS[state.speed_idx] or 1.0
+  write_takeover_log(
+    string.format(
+      "[%s] boot target_gf=%d takeover_gf=%d inputs_count=%d has_bridge=%d speed=%.2f start_paused=%d watch_only=%d",
+      ts,
+      tonumber(TARGET_FRAME) or 0,
+      tonumber(EXPLICIT_TO_GF) or 0,
+      tonumber(loaded_count) or 0,
+      (bridge ~= nil) and 1 or 0,
+      spd,
+      state.start_paused and 1 or 0,
+      state.watch_only and 1 or 0
+    ),
+    true
+  )
 end
 
 if VERIFY_EXIT_GF > 0 then
@@ -1758,13 +1799,16 @@ input.registerhotkey(8, function()
 end)
 
 emu.registerbefore(function()
-  pcall(on_before)
+  local ok, err = pcall(on_before)
+  if not ok then log_lua_callback_error("before", err) end
 end)
 
 emu.registerafter(function()
-  pcall(on_after)
+  local ok, err = pcall(on_after)
+  if not ok then log_lua_callback_error("after", err) end
 end)
 
 gui.register(function()
-  pcall(on_gui)
+  local ok, err = pcall(on_gui)
+  if not ok then log_lua_callback_error("gui", err) end
 end)

@@ -105,6 +105,12 @@ tests/              Automated Python unit & integration tests (pytest)
 
 ---
 
+## Privacy & Error Diagnostics
+
+Fightcade Lab is local-first: your replays, savestates, and study notes stay on your PC, and optional cloud sharing only uploads short clips you choose to share. To help catch crashes and bugs quickly, Fightcade Lab sends redacted error-only diagnostic reports by default with zero match, handle, or note tracking, and you can disable automatic error reports with one click in **Status -> Setup & Diagnostics**.
+
+---
+
 ## License & Credits
 
 - Licensed under **GNU AGPL-3.0-or-later** — see [LICENSE](./LICENSE).

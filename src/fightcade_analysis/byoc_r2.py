@@ -1327,6 +1327,20 @@ def trigger_background_byoc_sync(
             _set_sync_runtime(last_error=None, last_sync_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         except Exception as exc:  # noqa: BLE001
             _set_sync_runtime(last_error=str(exc))
+            if not isinstance(exc, (requests.ConnectionError, requests.Timeout, ByocNotConnectedError)):
+                try:
+                    from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report
+
+                    record_companion_error("byoc_sync_error", exc)
+                    send_diagnostic_report(
+                        data_dir,
+                        source="companion",
+                        event_kind="byoc_sync_error",
+                        extra={"error": f"{type(exc).__name__}: {exc}"},
+                        manual=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
         finally:
             _set_sync_runtime(syncing=False, active_quark_id=None)
 

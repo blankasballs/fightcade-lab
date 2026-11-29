@@ -166,7 +166,7 @@ const outsideTarget = {{ closest: () => null }};
 const elements = Object.create(null);
 function makeEl(id) {{
   if (!elements[id]) {{
-    const initHidden = ["viewAbout", "graduatedModal", "playlistModal", "addToPlModal", "companionModal", "reportModal", "termsModal", "shareBundleModal", "byocModal"].includes(id);
+    const initHidden = ["viewAbout", "graduatedModal", "playlistModal", "addToPlModal", "companionModal", "reportModal", "bugReportModal", "termsModal", "shareBundleModal", "byocModal"].includes(id);
     elements[id] = {{
       id,
       innerHTML: "",

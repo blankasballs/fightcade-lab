@@ -549,6 +549,19 @@ class TakeoverExportWatcher:
                 print(f"[responses] ERROR: {err_msg}")
                 with self._lock:
                     self._last_error = str(exc)
+                try:
+                    from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report
+
+                    record_companion_error("response_render_error", exc, context={"export_file": json_path.name})
+                    send_diagnostic_report(
+                        self.data_dir,
+                        source="companion",
+                        event_kind="response_render_error",
+                        extra={"error": f"{type(exc).__name__}: {exc}"},
+                        manual=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
                 inp_cand = json_path.with_suffix(".inputs")
                 _archive_export_files(json_path, inp_cand if inp_cand.exists() else None, "failed", error_text=err_msg)
             finally:

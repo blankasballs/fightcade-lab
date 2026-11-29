@@ -294,6 +294,8 @@ const _WORKBENCH_API_PREFIXES = [
   "/api/share/",
   "/api/byoc/",
   "/api/cloud/sync",
+  "/api/diagnostics/preview",
+  "/api/diagnostics/send",
   "/api/status",
   "/api/capabilities",
   "/api/settings",
@@ -1228,6 +1230,7 @@ async function api(url, opts = {}) {
   if (!cloudOnly && isCompanionBound() && _isWorkbenchApiPath(url)) {
     return companionApi(url, fetchOpts);
   }
+  const cleanPath = String(url || "").split("?")[0];
   const res = await fetch(apiUrl(url), {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...(fetchOpts.headers || {}) },
@@ -1238,6 +1241,16 @@ async function api(url, opts = {}) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.code = data.code || "";
+    if (cleanPath && cleanPath !== "/api/diagnostics" && cleanPath !== "/api/diagnostics/send") {
+      recordDiagEvent("api_error", `${cleanPath} HTTP ${res.status}`);
+      if (res.status >= 500) {
+        sendAutoWebDiagnostic("api_5xx", {
+          path: cleanPath,
+          status: res.status,
+          message: String(data.error || `HTTP ${res.status}`).slice(0, 200),
+        });
+      }
+    }
     throw err;
   }
   return data;
@@ -1246,6 +1259,7 @@ async function api(url, opts = {}) {
 async function companionApi(url, opts = {}) {
   const tok = getCompanionToken();
   const extraHeaders = tok ? { "X-Fightcade-Lab-Token": tok } : {};
+  const cleanPath = String(url || "").split("?")[0];
   let res;
   try {
     res = await fetch(companionUrl(url), {
@@ -1263,6 +1277,17 @@ async function companionApi(url, opts = {}) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.code = data.code || "";
+    if (cleanPath && cleanPath !== "/api/diagnostics/send") {
+      recordDiagEvent("companion_api_error", `${cleanPath} HTTP ${res.status}`);
+      if (res.status >= 500) {
+        sendAutoWebDiagnostic("api_5xx", {
+          path: cleanPath,
+          status: res.status,
+          target: "companion",
+          message: String(data.error || `HTTP ${res.status}`).slice(0, 200),
+        });
+      }
+    }
     throw err;
   }
   return data;
@@ -3319,6 +3344,242 @@ async function disconnectByocFromModal() {
       renderByocModal();
     }
     toast("Disconnect failed: " + err.message);
+  }
+}
+
+// ---------- DIAGNOSTICS RING BUFFER & 1-CLICK BUG REPORT (OPTION B) ----------
+const _diagEvents = [];
+const _DIAG_EVENTS_MAX = 50;
+const _diagSentFingerprints = new Set();
+let _diagAutoSentCount = 0;
+const _DIAG_AUTO_SESSION_CAP = 5;
+
+function redactWebDiagText(raw) {
+  let s = String(raw || "");
+  s = s.replace(/([A-Za-z]:[/\\]+Users[/\\]+)[^/\\\s"'`<>|]+/gi, "$1<USER>");
+  s = s.replace(/(\/(?:Users|home)\/)[^/\s"'`<>|]+/g, "$1<USER>");
+  s = s.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1<REDACTED>");
+  s = s.replace(/\b(?:fcl|fc)_[A-Za-z0-9_-]{8,}\b/g, "<REDACTED_TOKEN>");
+  s = s.replace(/([?&](?:code|token|X-Amz-Signature|X-Amz-Credential)=)[^&\s]+/gi, "$1<REDACTED>");
+  s = s.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "<REDACTED_EMAIL>");
+  return s;
+}
+
+function recordDiagEvent(kind, detail) {
+  const cleanKind = String(kind || "event").replace(/[^a-z0-9_.-]/gi, "_").slice(0, 32);
+  const cleanDetail = redactWebDiagText(detail).slice(0, 180);
+  _diagEvents.push({
+    t: new Date().toISOString().slice(11, 19) + "Z",
+    kind: cleanKind,
+    detail: cleanDetail,
+  });
+  if (_diagEvents.length > _DIAG_EVENTS_MAX) {
+    _diagEvents.splice(0, _diagEvents.length - _DIAG_EVENTS_MAX);
+  }
+}
+
+function getDiagEventsSnapshot() {
+  return _diagEvents.slice(-_DIAG_EVENTS_MAX);
+}
+
+function isWebDiagnosticsEnabled() {
+  if (typeof isLocalWorkbenchActive === "function" && isLocalWorkbenchActive()) {
+    if (state.capabilities && typeof state.capabilities.send_diagnostics === "boolean") {
+      return state.capabilities.send_diagnostics;
+    }
+  }
+  try {
+    return localStorage.getItem("fc_send_diagnostics") !== "0";
+  } catch (_) {
+    return true;
+  }
+}
+
+async function setDiagnosticsEnabled(enabled) {
+  const flag = Boolean(enabled);
+  try {
+    localStorage.setItem("fc_send_diagnostics", flag ? "1" : "0");
+  } catch (_) {}
+  if (state.capabilities) {
+    state.capabilities.send_diagnostics = flag;
+  }
+  if (typeof isLocalWorkbenchActive === "function" && isLocalWorkbenchActive()) {
+    try {
+      const res = await api("/api/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ send_diagnostics: flag }),
+      });
+      if (state.capabilities && typeof res.send_diagnostics === "boolean") {
+        state.capabilities.send_diagnostics = res.send_diagnostics;
+      }
+    } catch (err) {
+      toast("Could not save diagnostic preference: " + err.message);
+      return;
+    }
+  }
+  if (typeof renderStatusPopover === "function") renderStatusPopover();
+  toast(flag ? "Automatic error reports enabled." : "Automatic error reports disabled.");
+}
+
+function _buildWebDiagnosticEnvelope(eventKind, { userNote = "", detail = null, source = "web" } = {}) {
+  const cleanKind = String(eventKind || "js_error").replace(/[^a-z0-9_.-]/gi, "_").slice(0, 64);
+  const cleanSource = ["web", "manual", "companion", "fbneo"].includes(source) ? source : "web";
+  const fpSeed = `${cleanSource}:${cleanKind}:${redactWebDiagText(detail && (detail.message || detail.path) ? `${detail.path || ""}|${detail.message || ""}` : state.activeView || "app").slice(0, 100)}`;
+  const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? redactWebDiagText(navigator.userAgent).slice(0, 150) : "web";
+  return {
+    source: cleanSource,
+    event_kind: cleanKind,
+    app_version: "web",
+    os_info: ua,
+    fingerprint: fpSeed.slice(0, 120),
+    user_note: redactWebDiagText(userNote).trim().slice(0, 500),
+    payload: {
+      mode: isHostedMode() ? (isCompanionBound() ? "hosted_bound" : "hosted_web") : "local_companion",
+      view: String(state.activeView || "home"),
+      mobile: typeof isMobileDevice === "function" ? Boolean(isMobileDevice()) : false,
+      detail: detail ? JSON.parse(redactWebDiagText(JSON.stringify(detail))) : null,
+      web_events: getDiagEventsSnapshot(),
+    },
+  };
+}
+
+function sendAutoWebDiagnostic(eventKind, detailObj = {}) {
+  if (!isWebDiagnosticsEnabled()) return;
+  if (_diagAutoSentCount >= _DIAG_AUTO_SESSION_CAP) return;
+  const envelope = _buildWebDiagnosticEnvelope(eventKind, { detail: detailObj, source: "web" });
+  if (_diagSentFingerprints.has(envelope.fingerprint)) return;
+  _diagSentFingerprints.add(envelope.fingerprint);
+  _diagAutoSentCount += 1;
+
+  const targetUrl = isHostedMode()
+    ? "/api/diagnostics"
+    : `${String((state.capabilities && state.capabilities.cloud_base_url) || "https://fightcadelab.com").replace(/\/+$/, "")}/api/diagnostics`;
+  try {
+    fetch(targetUrl, {
+      method: "POST",
+      credentials: isHostedMode() ? "same-origin" : "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(envelope),
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+function openBugReportModal() {
+  const modal = document.getElementById("bugReportModal");
+  if (!modal) return;
+  const noteInp = document.getElementById("bugReportNoteInput");
+  const prevWrap = document.getElementById("bugReportPreviewWrap");
+  const prevPre = document.getElementById("bugReportPreviewPre");
+  const prevBtn = document.getElementById("btnBugPreviewToggle");
+  const errEl = document.getElementById("bugReportError");
+  if (noteInp) noteInp.value = "";
+  if (prevWrap) prevWrap.classList.add("hidden");
+  if (prevPre) prevPre.textContent = "";
+  if (prevBtn) {
+    prevBtn.setAttribute("aria-expanded", "false");
+    prevBtn.textContent = "▸ Preview redacted payload";
+  }
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  modal.classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("bug_report");
+  if (noteInp) setTimeout(() => { try { noteInp.focus(); } catch (_) {} }, 30);
+}
+
+function closeBugReportModal(opts = {}) {
+  const modal = document.getElementById("bugReportModal");
+  if (modal) modal.classList.add("hidden");
+  const noteInp = document.getElementById("bugReportNoteInput");
+  const prevPre = document.getElementById("bugReportPreviewPre");
+  if (noteInp) noteInp.value = "";
+  if (prevPre) prevPre.textContent = "";
+  if (!opts.fromPopstate && typeof popModalHistory === "function") popModalHistory("bug_report");
+}
+
+async function toggleBugReportPreview() {
+  const prevWrap = document.getElementById("bugReportPreviewWrap");
+  const prevPre = document.getElementById("bugReportPreviewPre");
+  const prevBtn = document.getElementById("btnBugPreviewToggle");
+  if (!prevWrap || !prevPre) return;
+  const opening = prevWrap.classList.contains("hidden");
+  if (!opening) {
+    prevWrap.classList.add("hidden");
+    if (prevBtn) {
+      prevBtn.setAttribute("aria-expanded", "false");
+      prevBtn.textContent = "▸ Preview redacted payload";
+    }
+    return;
+  }
+  prevWrap.classList.remove("hidden");
+  if (prevBtn) {
+    prevBtn.setAttribute("aria-expanded", "true");
+    prevBtn.textContent = "▾ Preview redacted payload";
+  }
+  prevPre.textContent = "Loading redacted preview...";
+  const noteText = (document.getElementById("bugReportNoteInput")?.value || "").trim();
+  try {
+    if (isLocalWorkbenchActive()) {
+      const res = await api("/api/diagnostics/preview");
+      const bundle = res && res.bundle ? { ...res.bundle } : {};
+      bundle.user_note = redactWebDiagText(noteText).slice(0, 500);
+      if (bundle.payload && typeof bundle.payload === "object") {
+        bundle.payload = { ...bundle.payload, web_events: getDiagEventsSnapshot() };
+      }
+      prevPre.textContent = JSON.stringify(bundle, null, 2);
+    } else {
+      const env = _buildWebDiagnosticEnvelope("manual_bug_report", { userNote: noteText, source: "manual" });
+      prevPre.textContent = JSON.stringify(env, null, 2);
+    }
+  } catch (err) {
+    prevPre.textContent = "Could not load preview: " + (err && err.message ? err.message : String(err));
+  }
+}
+
+async function submitBugReport() {
+  const btn = document.getElementById("btnSendBugReport");
+  const errEl = document.getElementById("bugReportError");
+  const noteText = (document.getElementById("bugReportNoteInput")?.value || "").trim().slice(0, 500);
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Sending...";
+  }
+  try {
+    let res;
+    if (isLocalWorkbenchActive()) {
+      res = await api("/api/diagnostics/send", {
+        method: "POST",
+        body: JSON.stringify({
+          user_note: noteText,
+          web_events: getDiagEventsSnapshot(),
+        }),
+      });
+    } else {
+      const env = _buildWebDiagnosticEnvelope("manual_bug_report", { userNote: noteText, source: "manual" });
+      res = await api("/api/diagnostics", {
+        cloudOnly: true,
+        method: "POST",
+        body: JSON.stringify(env),
+      });
+    }
+    const rid = (res && res.report_id) ? String(res.report_id) : "sent";
+    closeBugReportModal();
+    toast(`Bug report sent (ID: ${rid})`);
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = "Could not send report: " + (err && err.message ? err.message : String(err));
+      errEl.classList.remove("hidden");
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Send Report";
+    }
   }
 }
 
