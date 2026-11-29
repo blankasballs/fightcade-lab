@@ -44,6 +44,7 @@ from fightcade_analysis.cloud_sync import (
     MetadataSyncPoller,
     cancel_pending_metadata_sync,
     record_local_tombstone,
+    reset_sync_cursor,
     schedule_metadata_sync,
     trigger_ondemand_metadata_sync,
 )
@@ -1437,6 +1438,8 @@ def make_handler(
                 except ValueError as exc:
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
                     return
+                if res.get("account_switched"):
+                    reset_sync_cursor(data_root, clear_tombstones=True)
                 if cloud_tok:
                     schedule_metadata_sync(data_root, delay_s=1.0)
                 self._send_json(HTTPStatus.OK, res)

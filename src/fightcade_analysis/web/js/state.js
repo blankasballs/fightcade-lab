@@ -1277,6 +1277,28 @@ async function companionApi(url, opts = {}) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.code = data.code || "";
+    if (
+      res.status === 401 &&
+      isHostedMode() &&
+      state.companionConnected &&
+      !String(url || "").startsWith("/api/companion/ping") &&
+      !String(url || "").startsWith("/api/companion/pair")
+    ) {
+      setCompanionToken("");
+      state.companionTokenStale = true;
+      state.companionConnected = false;
+      state.companionBridge = {
+        connected: false,
+        reachable: true,
+        install_id: (state.companionBridge && state.companionBridge.install_id) || null,
+        cloud_user_id: (state.companionBridge && state.companionBridge.cloud_user_id) || null,
+      };
+      if (state.capabilities) state.capabilities.can_takeover = false;
+      revokeAllMediaBlobs();
+      syncModeAndStatusChrome();
+      if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+      toast("Companion pairing expired. Reconnect to restore local access.");
+    }
     if (cleanPath && cleanPath !== "/api/diagnostics/send") {
       recordDiagEvent("companion_api_error", `${cleanPath} HTTP ${res.status}`);
       if (res.status >= 500) {
@@ -1340,7 +1362,7 @@ function syncModeAndStatusChrome() {
   }
 }
 
-async function probeLocalCompanion() {
+async function probeLocalCompanion({ forceHydrate = false } = {}) {
   if (!isHostedMode()) return false;
   if (isMobileDevice()) {
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
@@ -1404,7 +1426,7 @@ async function probeLocalCompanion() {
         state.companionTokenStale = false;
         syncProCorpusGateUi();
         syncModeAndStatusChrome();
-        if (!wasBound) {
+        if (!wasBound || forceHydrate) {
           if (typeof loadFocusGoals === "function") loadFocusGoals();
           if (typeof loadPlaylists === "function") loadPlaylists(false);
           if (typeof loadHubNotes === "function") loadHubNotes(true);
@@ -1520,7 +1542,7 @@ async function handleBrowserPairRoute(code) {
       state.capabilities.can_takeover = true;
       state.capabilities.has_cloud_token = Boolean(cloudToken || state.capabilities.has_cloud_token);
       if (isHostedMode()) {
-        await probeLocalCompanion();
+        await probeLocalCompanion({ forceHydrate: true });
       }
       toast("Companion connected!");
     }
@@ -1820,11 +1842,26 @@ function exportMyAccountData() {
   window.location.href = apiUrl("/api/account/export");
 }
 
+function _clearLocalSessionUserState() {
+  state.username = "";
+  try { localStorage.removeItem("fc_mobile_user"); } catch (_) {}
+  const userInp = typeof document !== "undefined" ? document.getElementById("usernameInput") : null;
+  if (userInp) userInp.value = "";
+  const firstInp = typeof document !== "undefined" ? document.getElementById("homeFirstUser") : null;
+  if (firstInp) firstInp.value = "";
+  state.filter = "all";
+  state.selfCharFilter = "";
+  state.oppCharFilter = "";
+  state.homeData = null;
+  state.watcher = {};
+}
+
 async function logoutAccount() {
   try {
     await api("/api/auth/logout", { method: "POST", cloudOnly: true, body: JSON.stringify({}) });
     setCompanionToken("");
     revokeAllMediaBlobs();
+    _clearLocalSessionUserState();
     state.companionConnected = false;
     state.companionAccountMismatch = false;
     state.companionTokenStale = false;
@@ -1866,6 +1903,7 @@ async function deleteMyAccount() {
     await api("/api/account", { method: "DELETE", cloudOnly: true });
     setCompanionToken("");
     revokeAllMediaBlobs();
+    _clearLocalSessionUserState();
     state.companionConnected = false;
     state.companionAccountMismatch = false;
     state.companionTokenStale = false;
@@ -1876,7 +1914,6 @@ async function deleteMyAccount() {
     state.capabilities.has_cloud_token = false;
     state.capabilities.byoc = { connected: false };
     state.hostedByocConnected = false;
-    state.homeData = null;
     state.matches = [];
     state.counts = {};
     state.hubNotes = [];
@@ -3521,13 +3558,23 @@ async function toggleBugReportPreview() {
   const noteText = (document.getElementById("bugReportNoteInput")?.value || "").trim();
   try {
     if (isLocalWorkbenchActive()) {
-      const res = await api("/api/diagnostics/preview");
-      const bundle = res && res.bundle ? { ...res.bundle } : {};
-      bundle.user_note = redactWebDiagText(noteText).slice(0, 500);
-      if (bundle.payload && typeof bundle.payload === "object") {
-        bundle.payload = { ...bundle.payload, web_events: getDiagEventsSnapshot() };
+      try {
+        const res = await api("/api/diagnostics/preview");
+        const bundle = res && res.bundle ? { ...res.bundle } : {};
+        bundle.user_note = redactWebDiagText(noteText).slice(0, 500);
+        if (bundle.payload && typeof bundle.payload === "object") {
+          bundle.payload = { ...bundle.payload, web_events: getDiagEventsSnapshot() };
+        }
+        prevPre.textContent = JSON.stringify(bundle, null, 2);
+      } catch (localErr) {
+        if (localErr && localErr.status === 404) {
+          const env = _buildWebDiagnosticEnvelope("manual_bug_report", { userNote: noteText, source: "manual" });
+          env.payload.companion_diagnostics_endpoint = "unavailable";
+          prevPre.textContent = JSON.stringify(env, null, 2);
+        } else {
+          throw localErr;
+        }
       }
-      prevPre.textContent = JSON.stringify(bundle, null, 2);
     } else {
       const env = _buildWebDiagnosticEnvelope("manual_bug_report", { userNote: noteText, source: "manual" });
       prevPre.textContent = JSON.stringify(env, null, 2);
@@ -3552,13 +3599,27 @@ async function submitBugReport() {
   try {
     let res;
     if (isLocalWorkbenchActive()) {
-      res = await api("/api/diagnostics/send", {
-        method: "POST",
-        body: JSON.stringify({
-          user_note: noteText,
-          web_events: getDiagEventsSnapshot(),
-        }),
-      });
+      try {
+        res = await api("/api/diagnostics/send", {
+          method: "POST",
+          body: JSON.stringify({
+            user_note: noteText,
+            web_events: getDiagEventsSnapshot(),
+          }),
+        });
+      } catch (localErr) {
+        if (localErr && localErr.status === 404) {
+          const env = _buildWebDiagnosticEnvelope("manual_bug_report", { userNote: noteText, source: "manual" });
+          env.payload.companion_diagnostics_endpoint = "unavailable";
+          res = await api("/api/diagnostics", {
+            cloudOnly: true,
+            method: "POST",
+            body: JSON.stringify(env),
+          });
+        } else {
+          throw localErr;
+        }
+      }
     } else {
       const env = _buildWebDiagnosticEnvelope("manual_bug_report", { userNote: noteText, source: "manual" });
       res = await api("/api/diagnostics", {

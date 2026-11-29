@@ -279,13 +279,15 @@ async function loadMatches() {
   const u = ((userEl && userEl.value) || state.username || DEFAULT_USER).trim();
   const userChanged = u.toLowerCase() !== prevUser.toLowerCase();
   if (userChanged) {
+    state.filter = "all";
     state.selfCharFilter = "";
     state.oppCharFilter = "";
     state.matches = [];
     state.counts = {};
     state.availableChars = { self: [], opp: [] };
     state.lastRefreshed = null;
-    document.getElementById("matchList").innerHTML = `<div class="card empty-card">Loading matches for <strong>${esc(u)}</strong>...</div>`;
+    const listEl = document.getElementById("matchList");
+    if (listEl) listEl.innerHTML = `<div class="card empty-card">Loading matches for <strong>${esc(u)}</strong>...</div>`;
   }
   state.username = u;
   syncUserControls();
@@ -309,14 +311,22 @@ async function loadMatches() {
   }
 }
 
-async function refreshFromFightcade(loadOlder = false) {
+async function refreshFromFightcade(loadOlder = false, explicitUsername = "") {
   const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   if (!localWorkbench) return;
   const userEl = document.getElementById("usernameInput");
-  const u = ((userEl && userEl.value) || state.username || DEFAULT_USER).trim();
+  const explicitClean = String(explicitUsername || "").trim();
+  const prevUser = state.username || "";
+  const u = (explicitClean || (userEl && userEl.value) || state.username || DEFAULT_USER).trim();
   if (!u) return;
-  const userChanged = u.toLowerCase() !== (state.username || "").toLowerCase();
+  if (explicitClean) {
+    state.username = u;
+    try { localStorage.setItem("fc_mobile_user", u); } catch (_) {}
+    if (userEl) userEl.value = u;
+  }
+  const userChanged = u.toLowerCase() !== prevUser.toLowerCase();
   if (userChanged) {
+    state.filter = "all";
     state.selfCharFilter = "";
     state.oppCharFilter = "";
     state.matches = [];
@@ -324,8 +334,10 @@ async function refreshFromFightcade(loadOlder = false) {
     state.availableChars = { self: [], opp: [] };
     state.lastRefreshed = null;
     state.username = u;
+    if (userEl) userEl.value = u;
     syncUserControls();
-    document.getElementById("matchList").innerHTML = `<div class="card empty-card">Syncing Fightcade history for <strong>${esc(u)}</strong>...</div>`;
+    const listEl = document.getElementById("matchList");
+    if (listEl) listEl.innerHTML = `<div class="card empty-card">Syncing Fightcade history for <strong>${esc(u)}</strong>...</div>`;
   }
   const btn = document.getElementById("btnRefresh");
   if (btn) { btn.disabled = true; btn.textContent = loadOlder ? "Loading..." : "Syncing..."; }
@@ -334,7 +346,15 @@ async function refreshFromFightcade(loadOlder = false) {
       method: "POST",
       body: JSON.stringify({ username: u, load_older: loadOlder }),
     });
-    toast(`Synced ${res.fetched} matches (+${res.added} new)`);
+    const fetched = Number(res.fetched || 0);
+    const total = Number(res.total || 0);
+    if (fetched === 0 && total === 0) {
+      toast(`No 3rd Strike matches found on Fightcade for ${u}.`);
+    } else if (fetched === 0 && total > 0) {
+      toast(`Up to date (${total} cached matches for ${u})`);
+    } else {
+      toast(`Synced ${fetched} matches (+${res.added || 0} new)`);
+    }
     await loadMatches();
   } catch (err) {
     if (userChanged) renderMatchList();

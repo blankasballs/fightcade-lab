@@ -342,6 +342,13 @@ def fetch_quarks(
                 break
             raise RuntimeError(f"Failed to query Fightcade API: {last_err}")
 
+        if isinstance(resp_json, dict) and "res" in resp_json and resp_json["res"] is not None:
+            res_status = str(resp_json.get("res") or "").strip()
+            if res_status.upper() != "OK":
+                detail = str(resp_json.get("error") or resp_json.get("msg") or "").strip()
+                suffix = f": {detail}" if detail else ""
+                raise RuntimeError(f"Fightcade API returned non-OK status '{res_status}'{suffix}")
+
         batch = resp_json.get("results", {}).get("results")
         if batch is None:
             batch = resp_json.get("results") if isinstance(resp_json.get("results"), list) else []

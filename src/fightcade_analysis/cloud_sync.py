@@ -162,6 +162,21 @@ def _save_sync_state(state: dict[str, Any], data_dir: Path) -> None:
     os.replace(tmp, path)
 
 
+def reset_sync_cursor(
+    data_dir: Path = DEFAULT_DATA_DIR,
+    *,
+    clear_tombstones: bool = False,
+) -> dict[str, Any]:
+    """Reset `last_sync_at` (and optionally stale cross-account tombstones) in `sync_state.json`."""
+    with _SYNC_STATE_LOCK:
+        st = _load_sync_state(data_dir)
+        st["last_sync_at"] = None
+        if clear_tombstones:
+            st["tombstones"] = {"moment": {}, "playlist": {}}
+        _save_sync_state(st, data_dir)
+        return st
+
+
 def record_local_tombstone(
     entity_type: str,
     local_id: str,

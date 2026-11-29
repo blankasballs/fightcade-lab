@@ -240,7 +240,7 @@ def refresh_match_history(
                 if elapsed < cooldown_seconds:
                     remaining = max(1.0, cooldown_seconds - elapsed)
                     raise RefreshCooldownError(
-                        f"Refresh cooldown active — wait {int(round(remaining))}s before querying Fightcade again.",
+                        f"Refresh cooldown active: wait {int(round(remaining))}s before querying Fightcade again.",
                         retry_after_s=remaining,
                     )
 

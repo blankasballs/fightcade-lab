@@ -439,12 +439,17 @@ async function homeFirstRunRefresh() {
   const inp = document.getElementById("homeFirstUser");
   const u = (inp ? inp.value : state.username || DEFAULT_USER).trim();
   if (!u) return;
+  if (u.toLowerCase() !== (state.username || "").toLowerCase()) {
+    state.filter = "all";
+    state.selfCharFilter = "";
+    state.oppCharFilter = "";
+  }
   state.username = u;
   localStorage.setItem("fc_mobile_user", u);
   const matchInp = document.getElementById("usernameInput");
   if (matchInp) matchInp.value = u;
   try { await api("/api/onboarding", { method: "POST", body: JSON.stringify({ username: u }) }); } catch (_) {}
-  await refreshFromFightcade(false);
+  await refreshFromFightcade(false, u);
   await loadHomeWorkbench();
 }
 
@@ -452,10 +457,17 @@ async function homeFirstRunProcessLatest() {
   const inp = document.getElementById("homeFirstUser");
   const u = (inp ? inp.value : state.username || DEFAULT_USER).trim();
   if (!u) return toast("Enter your Fightcade username first.");
+  if (u.toLowerCase() !== (state.username || "").toLowerCase()) {
+    state.filter = "all";
+    state.selfCharFilter = "";
+    state.oppCharFilter = "";
+  }
   state.username = u;
   localStorage.setItem("fc_mobile_user", u);
+  const matchInp = document.getElementById("usernameInput");
+  if (matchInp) matchInp.value = u;
   try { await api("/api/onboarding", { method: "POST", body: JSON.stringify({ username: u, completed: true }) }); } catch (_) {}
-  await refreshFromFightcade(false);
+  await refreshFromFightcade(false, u);
   await loadHomeWorkbench();
   const latest = state.homeData && state.homeData.latest_match;
   if (latest && latest.quark_id) {

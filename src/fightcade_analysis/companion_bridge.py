@@ -265,6 +265,7 @@ def complete_pairing(
         if rec is None or now > float(rec["expires_at"]):
             raise ValueError("Invalid or expired pairing code")
         doc = _load_pairing_store(data_dir)
+        prev_cloud_user_id = str(doc.get("cloud_user_id") or "").strip() or None
         origins = list(doc.get("paired_origins") or [])
         if clean_origin:
             if clean_origin not in origins:
@@ -272,8 +273,11 @@ def complete_pairing(
         doc["paired_origins"] = origins
         if cloud_token and str(cloud_token).strip():
             doc["cloud_token"] = str(cloud_token).strip()
+        account_switched = False
         if cloud_user_id is not None:
             clean_uid = str(cloud_user_id).strip()[:128] or None
+            if prev_cloud_user_id and clean_uid and prev_cloud_user_id != clean_uid:
+                account_switched = True
             doc["cloud_user_id"] = clean_uid
         doc["paired_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         _save_pairing_store(doc, data_dir)
@@ -283,6 +287,7 @@ def complete_pairing(
             "token": doc["local_token"],
             "paired_origins": origins,
             "cloud_user_id": doc.get("cloud_user_id"),
+            "account_switched": account_switched,
             "paired_at": doc["paired_at"],
         }
 
