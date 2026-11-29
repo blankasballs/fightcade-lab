@@ -1131,26 +1131,26 @@ local function update_native_menu(live)
   local right = native_menu_pressed(live, "right", "P1 Right", true)
   local lp = native_menu_pressed(live, "lp", "P1 Weak Punch", false)
   local mp = native_menu_pressed(live, "mp", "P1 Medium Punch", false)
+  local hp = native_menu_pressed(live, "hp", "P1 Strong Punch", false)
   local lk = native_menu_pressed(live, "lk", "P1 Weak Kick", false)
+  local mk = native_menu_pressed(live, "mk", "P1 Medium Kick", false)
+  local hk = native_menu_pressed(live, "hk", "P1 Strong Kick", false)
 
-  if lk then
-    close_native_menu()
-    return
-  end
-
-  if mp then
-    native_menu.tab = (native_menu.tab == 1) and 2 or 1
-    return
-  end
+  local any_attack = lp or mp or hp or lk or mk or hk
+  local confirm_btn = lp or hp or mk or hk
 
   if native_menu.tab == 2 then
+    if lk then
+      close_native_menu()
+      return
+    end
     local vis = 12
     local max_scroll = math.max(0, #native_menu.note_lines - vis)
     if up then
       native_menu.notes_scroll = math.max(0, native_menu.notes_scroll - 1)
     elseif down then
       native_menu.notes_scroll = math.min(max_scroll, native_menu.notes_scroll + 1)
-    elseif left or right or lp then
+    elseif mp or left or right or lp then
       native_menu.tab = 1
     end
     return
@@ -1160,25 +1160,40 @@ local function update_native_menu(live)
   if native_menu.sel > #items then native_menu.sel = #items end
   if native_menu.sel < 1 then native_menu.sel = 1 end
 
+  local cur = items[native_menu.sel]
+  local on_enabled_action = (cur ~= nil and cur.kind == "action" and cur.disabled ~= true)
+
   if up then
     native_menu.sel = (native_menu.sel <= 1) and #items or (native_menu.sel - 1)
+    return
   elseif down then
     native_menu.sel = (native_menu.sel >= #items) and 1 or (native_menu.sel + 1)
-  else
-    local cur = items[native_menu.sel]
-    if cur and cur.kind == "cycle" then
-      if left then
-        apply_native_menu_item(cur, -1)
-      elseif right or lp then
-        apply_native_menu_item(cur, 1)
-      end
-    else
-      if left or right then
-        native_menu.tab = (native_menu.tab == 1) and 2 or 1
-      elseif lp then
-        apply_native_menu_item(cur, 0)
-      end
+    return
+  end
+
+  if on_enabled_action and any_attack then
+    apply_native_menu_item(cur, 0)
+    return
+  end
+
+  if lk then
+    close_native_menu()
+    return
+  end
+
+  if mp then
+    native_menu.tab = 2
+    return
+  end
+
+  if cur and cur.kind == "cycle" then
+    if left then
+      apply_native_menu_item(cur, -1)
+    elseif right or confirm_btn then
+      apply_native_menu_item(cur, 1)
     end
+  elseif left or right then
+    native_menu.tab = 2
   end
 end
 
@@ -1252,7 +1267,7 @@ local function draw_native_menu()
   end
 
   gui.line(left_x + 8, bot_y - 14, right_x - 8, bot_y - 14, 0x334155CC)
-  gui.text(left_x + 10, bot_y - 10, "Up/Dn: Move | L/R: Change | LP: Select | LK/Start: Close", 0x94A3B8FF, 0x090D16FF)
+  gui.text(left_x + 10, bot_y - 10, "Up/Dn: Move | Any Btn: Select | LK/Start: Close", 0x94A3B8FF, 0x090D16FF)
 end
 
 local function on_before()

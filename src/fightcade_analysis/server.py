@@ -442,6 +442,7 @@ def compute_capabilities(
         "send_diagnostics": is_diagnostics_enabled(data_root),
         "byoc": {
             "connected": bool(byoc_st.get("connected", False)),
+            "setup_dashboard_url": byoc_st.get("setup_dashboard_url"),
             "bucket_name": byoc_st.get("bucket_name"),
             "account_id_masked": byoc_st.get("account_id_masked"),
             "access_key_id_masked": byoc_st.get("access_key_id_masked"),

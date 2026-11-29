@@ -596,8 +596,9 @@ async function pollJobs() {
       _hadActiveJobs = true;
       banner.classList.add("show");
       const j = active[0];
-      const shortId = String(j.quark_id || "").split("-").pop();
-      const label = j.opp_name ? `vs ${j.opp_name}` : shortId;
+      const label = typeof formatJobMatchLabel === "function"
+        ? formatJobMatchLabel(j)
+        : (j.opp_name ? `vs ${j.opp_name}` : String(j.quark_id || "").split("-").pop());
       const playable = Number(j.playable_rounds || 0);
       const inThisStudio = state.activeView === "studio" && state.activeManifest && state.activeManifest.quark_id === j.quark_id;
 
@@ -629,7 +630,9 @@ async function pollJobs() {
         const watchingThis = state.activeView === "studio" && state.activeManifest && state.activeManifest.quark_id === aj.quark_id;
         if (pCnt >= 1 && !_notifiedPlayableJobs.has(aj.quark_id) && !watchingThis) {
           _notifiedPlayableJobs.add(aj.quark_id);
-          const who = aj.opp_name ? `vs ${aj.opp_name}` : String(aj.quark_id || "").split("-").pop();
+          const who = typeof formatJobMatchLabel === "function"
+            ? formatJobMatchLabel(aj)
+            : (aj.opp_name ? `vs ${aj.opp_name}` : String(aj.quark_id || "").split("-").pop());
           const targetQid = aj.quark_id;
           toast(`● ${who}: Round 1 ready while remaining rounds stream`, {
             variant: "emerald",

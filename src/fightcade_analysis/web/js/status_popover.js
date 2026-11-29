@@ -23,6 +23,9 @@ function _isLocalSetupMissing(caps) {
 
 function _formatPopoverJobTitle(job) {
   if (!job || typeof job !== "object") return "Replay processing";
+  if (typeof formatJobMatchLabel === "function") {
+    return formatJobMatchLabel(job, { fallbackLabel: "Replay processing" });
+  }
   const qid = String(job.quark_id || "").trim();
   if (qid) {
     const candidates = [
@@ -35,11 +38,6 @@ function _formatPopoverJobTitle(job) {
       return formatMatchLabelText(match, { defaultSelfName: state.username, showRank: false });
     }
   }
-  if (job.opp_name) {
-    return `vs ${String(job.opp_name).trim()}`;
-  }
-  const phase = String(job.phase || job.kind || "").toLowerCase();
-  if (phase.includes("scan")) return "Replay processing";
   return "Replay processing";
 }
 
@@ -402,15 +400,21 @@ function buildStatusPopoverHtml() {
   const byoc = caps.byoc || {};
   const byocUsedGb = (Number(byoc.used_bytes || 0) / 1e9).toFixed(1);
   const byocCapGb = Number(byoc.cap_gb || 9.0).toFixed(1);
+  const accountHasByoc = Boolean(isHostedMode() && state.auth && state.auth.has_byoc);
   const byocRightHtml = byoc.connected
     ? `<span class="row" style="gap:8px; flex-wrap:nowrap; min-width:0;">
          <span class="env-ok" style="font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">● ${esc(byoc.bucket_name || "Connected")} (${byocUsedGb} / ${byocCapGb} GB)</span>
          <button type="button" class="link-btn" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Manage</button>
        </span>`
-    : `<span class="row" style="gap:8px; flex-wrap:nowrap;">
-         <span style="font-size:12px; color:var(--muted);">Off</span>
-         <button type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Set up →</button>
-       </span>`;
+    : accountHasByoc
+      ? `<span class="row" style="gap:8px; flex-wrap:nowrap; min-width:0;">
+           <span class="env-ok" style="font-size:12px; white-space:nowrap;">● Linked on account</span>
+           <button type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Enable on this PC →</button>
+         </span>`
+      : `<span class="row" style="gap:8px; flex-wrap:nowrap;">
+           <span style="font-size:12px; color:var(--muted);">Off</span>
+           <button type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); closeStatusPopover(); openByocModal()">Set up →</button>
+         </span>`;
 
   // Replay Storage key-value row + collapsible cap editor
   const totalGb = Number(cache.total_gb || 0).toFixed(2);

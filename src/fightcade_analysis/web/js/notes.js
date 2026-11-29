@@ -97,20 +97,13 @@ function toggleNotesTagFilter(tag, keepMenuOpen = false) {
   renderHubNotes();
 }
 
-function toggleNotesCharFilter(_side, charName) {
+function toggleNotesCharFilter(side, charName) {
   const clean = String(charName || "").trim();
   if (!clean) return;
-  if (state.notesSelfChar === clean) {
-    state.notesSelfChar = state.notesOppChar || "";
-    state.notesOppChar = "";
-  } else if (state.notesOppChar === clean) {
-    state.notesOppChar = "";
-  } else if (!state.notesSelfChar) {
-    state.notesSelfChar = clean;
-  } else if (!state.notesOppChar) {
-    state.notesOppChar = clean;
+  if (side === "opp") {
+    state.notesOppChar = state.notesOppChar === clean ? "" : clean;
   } else {
-    state.notesOppChar = clean;
+    state.notesSelfChar = state.notesSelfChar === clean ? "" : clean;
   }
   renderHubNotesControls();
   renderHubNotes();

@@ -490,7 +490,7 @@ function renderMatchList() {
           </div>
           <div class="match-card-cta">${primaryBtn}</div>
         </div>
-        ${m.set_note_preview ? `<div style="font-size:12.5px; color:var(--text-soft); border-left:2px solid var(--violet); padding-left:8px;">${esc(m.set_note_preview)}</div>` : ""}
+        ${m.set_note_preview ? `<div class="match-set-note">${esc(m.set_note_preview)}</div>` : ""}
         ${progHtml}
       </div>
     `;

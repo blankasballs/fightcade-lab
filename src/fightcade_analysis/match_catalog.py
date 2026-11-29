@@ -801,6 +801,108 @@ class ProcessingQueue:
         if t is not None and t.is_alive():
             t.join(timeout=3.0)
 
+    def _enrich_job_match_fields(self, job: dict[str, Any], mf_doc: dict[str, Any] | None = None) -> None:
+        """Populate canonical player names and characters on a job dict for banner/toast/popover display."""
+        qid = str(job.get("quark_id") or "").strip()
+        if not qid:
+            return
+        persp = int(job.get("perspective") or 1)
+        p1_name = str(job.get("p1_name") or "").strip()
+        p2_name = str(job.get("p2_name") or "").strip()
+        if is_placeholder_name(p1_name):
+            p1_name = ""
+        if is_placeholder_name(p2_name):
+            p2_name = ""
+
+        if not p1_name or not p2_name:
+            try:
+                meta = lookup_replay_metadata(qid, data_dir=self.data_dir)
+                mp1 = str(meta.get("p1_name") or "").strip()
+                mp2 = str(meta.get("p2_name") or "").strip()
+                if not p1_name and mp1 and not is_placeholder_name(mp1):
+                    p1_name = mp1
+                if not p2_name and mp2 and not is_placeholder_name(mp2):
+                    p2_name = mp2
+            except Exception:  # noqa: BLE001
+                pass
+
+        p1_char = str(job.get("p1_char_name") or "").strip()
+        p2_char = str(job.get("p2_char_name") or "").strip()
+        p1_chars = list(job.get("p1_chars") or [])
+        p2_chars = list(job.get("p2_chars") or [])
+
+        if isinstance(mf_doc, dict):
+            p1_obj = mf_doc.get("p1") if isinstance(mf_doc.get("p1"), dict) else {}
+            p2_obj = mf_doc.get("p2") if isinstance(mf_doc.get("p2"), dict) else {}
+            if not p1_name:
+                cand = str(p1_obj.get("name") or mf_doc.get("p1_player_name") or "").strip()
+                if cand and not is_placeholder_name(cand):
+                    p1_name = cand
+            if not p2_name:
+                cand = str(p2_obj.get("name") or mf_doc.get("p2_player_name") or "").strip()
+                if cand and not is_placeholder_name(cand):
+                    p2_name = cand
+
+            if not p1_chars and isinstance(p1_obj.get("chars"), list):
+                p1_chars = [str(c).strip() for c in p1_obj["chars"] if str(c or "").strip() and str(c).strip() != "?"]
+            if not p2_chars and isinstance(p2_obj.get("chars"), list):
+                p2_chars = [str(c).strip() for c in p2_obj["chars"] if str(c or "").strip() and str(c).strip() != "?"]
+
+            if not p1_char:
+                cand = str(p1_obj.get("char_name") or mf_doc.get("p1_char_name") or "").strip()
+                if cand and cand != "?":
+                    p1_char = cand
+            if not p2_char:
+                cand = str(p2_obj.get("char_name") or mf_doc.get("p2_char_name") or "").strip()
+                if cand and cand != "?":
+                    p2_char = cand
+
+            rounds = mf_doc.get("rounds")
+            if isinstance(rounds, list) and rounds:
+                for rd in rounds:
+                    if not isinstance(rd, dict):
+                        continue
+                    rc1 = str(rd.get("p1_char_name") or "").strip()
+                    rc2 = str(rd.get("p2_char_name") or "").strip()
+                    if rc1 and rc1 != "?" and rc1 not in p1_chars:
+                        p1_chars.append(rc1)
+                    if rc2 and rc2 != "?" and rc2 not in p2_chars:
+                        p2_chars.append(rc2)
+                if not p1_char and p1_chars:
+                    p1_char = p1_chars[0]
+                if not p2_char and p2_chars:
+                    p2_char = p2_chars[0]
+
+        if p1_name:
+            job["p1_name"] = p1_name
+        if p2_name:
+            job["p2_name"] = p2_name
+
+        self_name = p1_name if persp == 1 else p2_name
+        opp_name = p2_name if persp == 1 else p1_name
+        if self_name:
+            job["self_player_name"] = self_name
+        if opp_name:
+            job["opp_player_name"] = opp_name
+            job["opp_name"] = opp_name
+
+        self_char = p1_char if persp == 1 else p2_char
+        opp_char = p2_char if persp == 1 else p1_char
+        self_chars = p1_chars if persp == 1 else p2_chars
+        opp_chars = p2_chars if persp == 1 else p1_chars
+        if p1_char:
+            job["p1_char_name"] = p1_char
+        if p2_char:
+            job["p2_char_name"] = p2_char
+        if self_char:
+            job["self_char_name"] = self_char
+        if opp_char:
+            job["opp_char_name"] = opp_char
+        if self_chars:
+            job["self_chars"] = self_chars
+        if opp_chars:
+            job["opp_chars"] = opp_chars
+
     def enqueue(
         self,
         quark_id: str,
@@ -859,6 +961,7 @@ class ProcessingQueue:
                 "created_at": now_iso,
                 "updated_at": now_iso,
             }
+            self._enrich_job_match_fields(job)
             self._jobs[qid] = job
             self._pending.append(job)
 
@@ -873,27 +976,20 @@ class ProcessingQueue:
             qid = str(j.get("quark_id") or "")
             if not qid:
                 continue
+            mf_doc: dict[str, Any] | None = None
+            mf_p = mobile_manifest_path(qid, data_dir=self.data_dir)
+            if mf_p.is_file():
+                try:
+                    loaded = json.loads(mf_p.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        mf_doc = loaded
+                except Exception:  # noqa: BLE001
+                    mf_doc = None
             if j.get("state") in ("running", "queued", "paused"):
-                mf_p = mobile_manifest_path(qid, data_dir=self.data_dir)
-                playable = 0
-                if mf_p.is_file():
-                    try:
-                        doc = json.loads(mf_p.read_text(encoding="utf-8"))
-                        playable = len(doc.get("rounds") or [])
-                    except Exception:  # noqa: BLE001
-                        playable = 0
-                j["playable_rounds"] = playable
-                if not j.get("opp_name"):
-                    try:
-                        meta = lookup_replay_metadata(qid, data_dir=self.data_dir)
-                        persp = int(j.get("perspective") or 1)
-                        opp = str(meta.get("p2_name" if persp == 1 else "p1_name") or "").strip()
-                        if opp and not is_placeholder_name(opp):
-                            j["opp_name"] = opp
-                    except Exception:  # noqa: BLE001
-                        pass
+                j["playable_rounds"] = len((mf_doc or {}).get("rounds") or [])
             else:
                 j.setdefault("playable_rounds", int(j.get("progress_done") or 0) if j.get("state") == "done" else 0)
+            self._enrich_job_match_fields(j, mf_doc=mf_doc)
         vals.sort(key=lambda j: str(j.get("updated_at") or ""), reverse=True)
         return vals[:50]
 

@@ -574,6 +574,121 @@ function formatMatchLabelText(item, opts = {}) {
   return `${left} vs ${right}`;
 }
 
+function formatJobMatchLabel(job, opts = {}) {
+  const fallback = String(opts.fallbackLabel || "").trim();
+  if (!job || typeof job !== "object") return fallback || "Replay processing";
+  const qid = String(job.quark_id || "").trim();
+  const shortId = qid ? qid.split("-").pop() : "";
+
+  let matchRec = null;
+  if (qid) {
+    const candidates = [
+      ...(Array.isArray(state.matches) ? state.matches : []),
+      ...(state.homeData && state.homeData.latest_match ? [state.homeData.latest_match] : []),
+      ...((state.homeData && Array.isArray(state.homeData.recent_matches)) ? state.homeData.recent_matches : []),
+      ...(state.activeManifest && String(state.activeManifest.quark_id || "") === qid ? [state.activeManifest] : []),
+    ];
+    matchRec = candidates.find(m => m && String(m.quark_id || "") === qid) || null;
+  }
+
+  const persp = Number((matchRec && matchRec.perspective) || job.perspective || 1) === 2 ? 2 : 1;
+  const pickName = (...vals) => {
+    for (const v of vals) {
+      const s = String(v || "").trim();
+      if (s && !_isPlaceholderPlayerName(s)) return s;
+    }
+    return "";
+  };
+  const pickChars = (...lists) => {
+    const out = [];
+    const seen = new Set();
+    for (const lst of lists) {
+      const arr = Array.isArray(lst) ? lst : (lst ? [lst] : []);
+      for (const c of arr) {
+        const clean = String(c || "").trim();
+        if (!clean || clean === "?") continue;
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          out.push(clean);
+        }
+      }
+    }
+    return out;
+  };
+
+  const mfP1 = matchRec && matchRec.p1 && typeof matchRec.p1 === "object" ? matchRec.p1 : null;
+  const mfP2 = matchRec && matchRec.p2 && typeof matchRec.p2 === "object" ? matchRec.p2 : null;
+
+  const p1Name = pickName(matchRec && matchRec.p1_name, mfP1 && mfP1.name, job.p1_name);
+  const p2Name = pickName(matchRec && matchRec.p2_name, mfP2 && mfP2.name, job.p2_name);
+
+  const selfName = pickName(
+    matchRec && matchRec.self_player_name,
+    job.self_player_name,
+    persp === 1 ? p1Name : p2Name,
+  );
+  const oppName = pickName(
+    matchRec && matchRec.opp_player_name,
+    job.opp_player_name,
+    job.opp_name,
+    persp === 1 ? p2Name : p1Name,
+  );
+
+  const p1Chars = pickChars(
+    matchRec && matchRec.p1_chars,
+    mfP1 && mfP1.chars,
+    mfP1 && mfP1.char_name,
+    job.p1_chars,
+    job.p1_char_name,
+  );
+  const p2Chars = pickChars(
+    matchRec && matchRec.p2_chars,
+    mfP2 && mfP2.chars,
+    mfP2 && mfP2.char_name,
+    job.p2_chars,
+    job.p2_char_name,
+  );
+
+  const selfChars = pickChars(
+    matchRec && matchRec.self_chars,
+    matchRec && matchRec.self_char_name,
+    job.self_chars,
+    job.self_char_name,
+    persp === 1 ? p1Chars : p2Chars,
+  );
+  const oppChars = pickChars(
+    matchRec && matchRec.opp_chars,
+    matchRec && matchRec.opp_char_name,
+    job.opp_chars,
+    job.opp_char_name,
+    persp === 1 ? p2Chars : p1Chars,
+  );
+
+  const hasExplicitSelf = Boolean(selfName);
+  const hasAnyNames = Boolean(selfName || oppName);
+  const hasAnyChars = Boolean(selfChars.length || oppChars.length);
+
+  if (!hasAnyNames && !hasAnyChars) {
+    return fallback || shortId || "Replay processing";
+  }
+
+  // Only fall back to signed-in username when no explicit P1/self name exists (never misattribute third-party replays!)
+  const defaultSelf = (!hasExplicitSelf && !p1Name && !p2Name && state.username && String(state.username).trim().toLowerCase() !== oppName.toLowerCase())
+    ? String(state.username).trim()
+    : "";
+
+  return formatMatchLabelText(
+    {
+      quark_id: qid,
+      self_player_name: selfName,
+      opp_player_name: oppName,
+      self_chars: selfChars,
+      opp_chars: oppChars,
+    },
+    { defaultSelfName: defaultSelf, showRank: false },
+  );
+}
+
 function renderRankBadgeHtml(rankLetter) {
   const raw = String(rankLetter ?? "").trim().toUpperCase();
   if (!raw) return "";
@@ -2565,8 +2680,8 @@ function renderShareModal() {
               ${busy && sm.busyAction === "revoke" ? `<span class="btn-spin" aria-hidden="true"></span>Revoking...` : "🔒 Revoke Link"}
             </button>
           </div>
-          <button id="btnSaveShareSettings" type="button" class="sm emerald" onclick="publishActiveShareMoment(true)" ${busy ? "disabled" : ""}>
-            ${busy && sm.busyAction === "save" ? `<span class="btn-spin" aria-hidden="true"></span>Saving...` : "Save Settings"}
+          <button id="btnSaveShareSettings" type="button" class="sm emerald" data-tip="Save settings and mint a fresh link (invalidates the old URL)" onclick="publishActiveShareMoment(true)" ${busy ? "disabled" : ""}>
+            ${busy && sm.busyAction === "save" ? `<span class="btn-spin" aria-hidden="true"></span>Updating...` : "Save &amp; Update Link"}
           </button>
         </div>
         <div class="share-footer-row">
@@ -2794,6 +2909,7 @@ async function publishActiveShareMoment(isSettingsSave = false) {
       shared_caption: String(sm.caption || "").trim(),
       include_note_on_share: Boolean(sm.includeNote),
       hide_player_names: Boolean(sm.hideNames),
+      rotate_share_token: Boolean(isSettingsSave),
     });
 
     const patch = {
@@ -2817,7 +2933,11 @@ async function publishActiveShareMoment(isSettingsSave = false) {
       renderShareModal();
     }
     if (isSettingsSave) {
-      toast("Share settings saved");
+      if (res.cloud_share_url) {
+        copyText(res.cloud_share_url, "Settings saved and new link copied (old link invalidated)");
+      } else {
+        toast("Share settings saved");
+      }
     } else if (res.cloud_share_url) {
       copyText(res.cloud_share_url, "Share link created & copied!");
     } else {
@@ -3060,6 +3180,83 @@ function _syncByocModalInputsToState() {
   if (delEl) bm.deleteRemote = Boolean(delEl.checked);
 }
 
+function _parseByocEndpointOrAccountId(raw) {
+  const clean = String(raw || "").trim();
+  if (/^[a-f0-9]{32}$/i.test(clean)) {
+    return { accountId: clean.toLowerCase(), bucketName: "", fromUrl: false };
+  }
+  const m = /^https:\/\/([a-f0-9]{32})\.[a-z0-9.-]+(?:\/([a-z0-9][a-z0-9-]{1,61}[a-z0-9]))?\/?$/i.exec(clean);
+  if (m) {
+    return {
+      accountId: m[1].toLowerCase(),
+      bucketName: m[2] ? m[2].toLowerCase() : "",
+      fromUrl: true,
+    };
+  }
+  return { accountId: clean, bucketName: "", fromUrl: false };
+}
+
+function handleByocAccountInput(el) {
+  const bm = state.byocModal;
+  if (!bm || !el) return;
+  const raw = String(el.value || "").trim();
+  bm.accountId = raw;
+  const parsed = _parseByocEndpointOrAccountId(raw);
+  if (parsed.fromUrl && parsed.bucketName && (!bm.bucketName || bm.bucketName === "fightcade-replays")) {
+    bm.bucketName = parsed.bucketName;
+    const bEl = document.getElementById("byocBucketName");
+    if (bEl) bEl.value = parsed.bucketName;
+  }
+  const hint = document.getElementById("byocAcctDetectedHint");
+  if (hint) {
+    if (parsed.fromUrl) {
+      hint.textContent = `✓ Account ID detected (${parsed.accountId.slice(0, 6)}...${parsed.accountId.slice(-4)})`;
+      hint.classList.remove("hidden");
+    } else {
+      hint.textContent = "";
+      hint.classList.add("hidden");
+    }
+  }
+}
+
+function toggleByocAdvancedDrawer() {
+  const bm = state.byocModal;
+  if (!bm) return;
+  _syncByocModalInputsToState();
+  bm.showAdvanced = !bm.showAdvanced;
+  renderByocModal();
+}
+
+async function disconnectByocAccountOnly() {
+  const bm = state.byocModal;
+  if (!confirm("Disconnect cloud storage from your Fightcade Lab account? Your bucket files will not be deleted.")) return;
+  if (bm) {
+    bm.busy = true;
+    bm.error = "";
+    renderByocModal();
+  }
+  try {
+    await api("/api/byoc/config", { method: "DELETE", cloudOnly: true });
+    if (state.auth) state.auth.has_byoc = false;
+    state.hostedByocConnected = false;
+    if (state.byocModal) {
+      state.byocModal.accountByoc = null;
+      state.byocModal.bucketName = "fightcade-replays";
+      state.byocModal.busy = false;
+      renderByocModal();
+    }
+    if (typeof renderStatusPopover === "function") renderStatusPopover();
+    toast("Disconnected cloud storage from your account.");
+  } catch (err) {
+    if (state.byocModal) {
+      state.byocModal.busy = false;
+      state.byocModal.error = err.message;
+      renderByocModal();
+    }
+    toast("Disconnect failed: " + err.message);
+  }
+}
+
 function renderByocModal() {
   const modal = document.getElementById("byocModal");
   const body = document.getElementById("byocModalBody");
@@ -3138,6 +3335,34 @@ function renderByocModal() {
     `
     : "";
 
+  const accountLinked = Boolean(
+    (bm.accountByoc && bm.accountByoc.connected) ||
+    (isHostedMode() && state.auth && state.auth.has_byoc)
+  );
+  const linkedBucketLabel = (bm.accountByoc && bm.accountByoc.bucket_name) || bm.bucketName || "your bucket";
+  const multiPcBannerHtml = accountLinked
+    ? `
+      <div class="byoc-linked-banner">
+        <div style="font-weight:700; font-size:12.5px; color:var(--text);">Cloud storage is already linked on your account (${esc(linkedBucketLabel)}).</div>
+        <div style="font-size:12px; color:var(--muted); margin-top:3px; line-height:1.4;">For security, upload keys stay on each PC. Paste your token below to enable uploads from this PC.</div>
+        <div style="margin-top:6px;">
+          <button type="button" class="link-btn" style="color:var(--rose-fg);" onclick="disconnectByocAccountOnly()" ${busy ? "disabled" : ""}>Disconnect from account</button>
+        </div>
+      </div>
+    `
+    : "";
+
+  const dashUrl = byoc.setup_dashboard_url ? safeHref(byoc.setup_dashboard_url) : "";
+  const dashLinkHtml = dashUrl
+    ? `<a class="btn-link sm" href="${esc(dashUrl)}" target="_blank" rel="noopener">Open Storage Dashboard ↗</a>`
+    : "";
+
+  const parsedAcct = _parseByocEndpointOrAccountId(bm.accountId || "");
+  const acctHintCls = parsedAcct.fromUrl ? "byoc-detected-hint" : "byoc-detected-hint hidden";
+  const acctHintTxt = parsedAcct.fromUrl
+    ? `✓ Account ID detected (${parsedAcct.accountId.slice(0, 6)}...${parsedAcct.accountId.slice(-4)})`
+    : "";
+
   const readDrawerHtml = bm.showReadToken
     ? `
       <div class="pop-storage-edit" style="display:flex; flex-direction:column; gap:8px;">
@@ -3151,34 +3376,12 @@ function renderByocModal() {
     `
     : "";
 
-  body.innerHTML = `
-    <div class="share-modal-stack">
-      <div style="font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em;">Personal Cloud Storage</div>
-      <ol class="byoc-steps">
-        <li>Create a private S3-compatible cloud storage bucket in your own account.</li>
-        <li>Create an API token scoped to that bucket.</li>
-        <li>Paste your credentials below. Fightcade Lab configures CORS automatically and caps sync at 9.0 GB by default.</li>
-      </ol>
-      ${cloudBannerHtml}
-      <div class="form-stack">
-        <label class="field-lbl">Storage Account ID
-          <input id="byocAccountId" class="input mono" value="${esc(bm.accountId || "")}" placeholder="32-character Storage Account ID" autocomplete="off" ${busy ? "disabled" : ""} />
+  const advDrawerHtml = bm.showAdvanced
+    ? `
+      <div class="byoc-adv-body">
+        <label class="field-lbl" style="margin:0;">Bucket Name
+          <input id="byocBucketName" class="input mono" value="${esc(bm.bucketName || "fightcade-replays")}" placeholder="fightcade-replays" autocomplete="off" ${busy ? "disabled" : ""} />
         </label>
-        <label class="field-lbl">Bucket Name
-          <input id="byocBucketName" class="input mono" value="${esc(bm.bucketName || "")}" placeholder="e.g. fightcade-replays" autocomplete="off" ${busy ? "disabled" : ""} />
-        </label>
-        <label class="field-lbl">Access Key ID
-          <input id="byocAccessKeyId" class="input mono" value="${esc(bm.accessKeyId || "")}" placeholder="API Token Access Key ID" autocomplete="off" ${busy ? "disabled" : ""} />
-        </label>
-        <label class="field-lbl">Secret Access Key
-          <input id="byocSecretKey" type="password" class="input mono" value="${esc(bm.secretAccessKey || "")}" placeholder="API Token Secret Access Key" autocomplete="off" ${busy ? "disabled" : ""} />
-        </label>
-        <div>
-          <button type="button" class="pop-disclosure-btn" onclick="toggleByocReadTokenDrawer()">
-            <span>${bm.showReadToken ? "▾" : "▸"} Optional: Use a separate Read-Only token for fightcadelab.com</span>
-          </button>
-          ${readDrawerHtml}
-        </div>
         <div class="row" style="gap:12px; align-items:center; justify-content:space-between;">
           <label class="field-lbl" style="width:130px; margin:0;">Rolling Cap (GB)
             <input id="byocCapGb" type="number" step="0.5" min="0.5" max="500" class="input mono" value="${esc(bm.capGb ?? "9.0")}" ${busy ? "disabled" : ""} />
@@ -3188,7 +3391,64 @@ function renderByocModal() {
             <span>Auto-sync finished matches</span>
           </label>
         </div>
+        <div>
+          <button type="button" class="pop-disclosure-btn" onclick="toggleByocReadTokenDrawer()">
+            <span>${bm.showReadToken ? "▾" : "▸"} Optional: Use a separate Read-Only token for fightcadelab.com</span>
+          </button>
+          ${readDrawerHtml}
+        </div>
       </div>
+    `
+    : "";
+
+  const busyStepsHtml = busy
+    ? `
+      <div class="byoc-connect-steps">
+        <div>◌ Checking bucket access</div>
+        <div>◌ Enabling browser streaming</div>
+        <div>◌ Linking account</div>
+      </div>
+    `
+    : "";
+
+  const suggestedBucket = bm.bucketName || "fightcade-replays";
+  body.innerHTML = `
+    <div class="share-modal-stack">
+      <div style="font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em;">Personal Cloud Storage</div>
+      ${multiPcBannerHtml}
+      ${cloudBannerHtml}
+      <ol class="byoc-stepper">
+        <li>
+          <div class="byoc-step-row">
+            <span>Create a private bucket named <code class="mono">${esc(suggestedBucket)}</code></span>
+            <span class="row" style="gap:6px; flex-wrap:nowrap;">
+              <button type="button" class="sm" style="padding:2px 8px; font-size:11px;" onclick="copyText(${escJsAttr(suggestedBucket)}, 'Copied bucket name!')">Copy</button>
+              ${dashLinkHtml}
+            </span>
+          </div>
+        </li>
+        <li>Create an API token scoped to that bucket (Object Read &amp; Write).</li>
+        <li>Paste the 3 values from the Token Created screen below:</li>
+      </ol>
+      <div class="form-stack">
+        <label class="field-lbl">S3 Endpoint URL or Account ID
+          <input id="byocAccountId" class="input mono" value="${esc(bm.accountId || "")}" placeholder="Paste S3 Endpoint URL or 32-char Account ID" autocomplete="off" oninput="handleByocAccountInput(this)" onblur="handleByocAccountInput(this)" ${busy ? "disabled" : ""} />
+          <div id="byocAcctDetectedHint" class="${acctHintCls}">${esc(acctHintTxt)}</div>
+        </label>
+        <label class="field-lbl">Access Key ID
+          <input id="byocAccessKeyId" class="input mono" value="${esc(bm.accessKeyId || "")}" placeholder="API Token Access Key ID" autocomplete="off" ${busy ? "disabled" : ""} />
+        </label>
+        <label class="field-lbl">Secret Access Key
+          <input id="byocSecretKey" type="password" class="input mono" value="${esc(bm.secretAccessKey || "")}" placeholder="API Token Secret Access Key" autocomplete="off" ${busy ? "disabled" : ""} />
+        </label>
+        <div>
+          <button type="button" class="pop-disclosure-btn" aria-expanded="${bm.showAdvanced ? "true" : "false"}" onclick="toggleByocAdvancedDrawer()">
+            <span>${bm.showAdvanced ? "▾" : "▸"} Advanced (bucket name, cap, read-only token)</span>
+          </button>
+          ${advDrawerHtml}
+        </div>
+      </div>
+      ${busyStepsHtml}
       ${errHtml}
       <div class="row" style="justify-content:flex-end; gap:8px;">
         <button type="button" class="sm" onclick="closeByocModal()" ${busy ? "disabled" : ""}>Cancel</button>
@@ -3206,12 +3466,14 @@ async function openByocModal() {
   const curByoc = (state.capabilities && state.capabilities.byoc) || {};
   state.byocModal = {
     status: curByoc,
+    accountByoc: null,
     accountId: "",
-    bucketName: curByoc.bucket_name || "",
+    bucketName: curByoc.bucket_name || "fightcade-replays",
     accessKeyId: "",
     secretAccessKey: "",
     readAccessKeyId: "",
     readSecretAccessKey: "",
+    showAdvanced: false,
     showReadToken: false,
     capGb: String(curByoc.cap_gb ?? 9.0),
     autoSync: curByoc.auto_sync !== false,
@@ -3228,9 +3490,20 @@ async function openByocModal() {
       if (state.capabilities) state.capabilities.byoc = st;
       if (state.byocModal) {
         state.byocModal.status = st;
+        if (st.bucket_name) state.byocModal.bucketName = st.bucket_name;
         state.byocModal.capGb = String(st.cap_gb ?? 9.0);
         state.byocModal.autoSync = st.auto_sync !== false;
         renderByocModal();
+      }
+      if (!st.connected && isHostedMode() && state.auth && state.auth.has_byoc) {
+        try {
+          const acctSt = await api("/api/byoc/status", { cloudOnly: true });
+          if (state.byocModal && acctSt && acctSt.connected) {
+            state.byocModal.accountByoc = acctSt;
+            if (acctSt.bucket_name) state.byocModal.bucketName = acctSt.bucket_name;
+            renderByocModal();
+          }
+        } catch (_) {}
       }
     } catch (_) {}
   }
@@ -3240,13 +3513,16 @@ async function submitByocConnect() {
   const bm = state.byocModal;
   if (!bm || bm.busy) return;
   _syncByocModalInputsToState();
+  const parsed = _parseByocEndpointOrAccountId(bm.accountId || "");
+  const effectiveAcct = parsed.accountId || String(bm.accountId || "").trim();
+  const effectiveBucket = String(bm.bucketName || parsed.bucketName || "fightcade-replays").trim();
   bm.busy = true;
   bm.error = "";
   renderByocModal();
   try {
     const payload = {
-      account_id: String(bm.accountId || "").trim(),
-      bucket_name: String(bm.bucketName || "").trim(),
+      account_id: effectiveAcct,
+      bucket_name: effectiveBucket,
       access_key_id: String(bm.accessKeyId || "").trim(),
       secret_access_key: String(bm.secretAccessKey || "").trim(),
       cap_gb: Number(bm.capGb || 9.0),
@@ -3261,8 +3537,10 @@ async function submitByocConnect() {
       body: JSON.stringify(payload),
     });
     if (state.capabilities) state.capabilities.byoc = res;
+    if (state.auth) state.auth.has_byoc = true;
     if (state.byocModal) {
       state.byocModal.status = res;
+      state.byocModal.accountByoc = null;
       state.byocModal.busy = false;
       state.byocModal.secretAccessKey = "";
       state.byocModal.readSecretAccessKey = "";
@@ -3270,7 +3548,7 @@ async function submitByocConnect() {
     }
     if (typeof renderStatusPopover === "function") renderStatusPopover();
     if (state.activeView === "matches" && typeof renderMatchList === "function") renderMatchList();
-    toast("Connected cloud storage!");
+    toast("Cloud storage connected! Browser streaming enabled.");
   } catch (err) {
     if (state.byocModal) {
       state.byocModal.busy = false;

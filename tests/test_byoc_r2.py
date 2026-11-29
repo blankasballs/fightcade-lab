@@ -608,15 +608,57 @@ sandbox._mockMatchesResp = mockMatchesResp;
     renderHomeWorkbench();
     const hostedLatestHeroHtml = _elements["homeContent"].innerHTML;
 
-    // 5. Local Companion status popover + #byocModal (off & connected)
+    // 5. Local Companion status popover + #byocModal (off, advanced expanded, multi-PC linked, & connected)
     state.capabilities.mode = "local_companion";
     state.capabilities.has_cloud_token = true;
-    state.capabilities.byoc = {{ connected: false, cap_gb: 9.0, used_bytes: 0, synced_count: 0 }};
+    state.capabilities.byoc = {{
+      connected: false,
+      cap_gb: 9.0,
+      used_bytes: 0,
+      synced_count: 0,
+      setup_dashboard_url: "https://dash.cloudflare.com/?to=/:account/r2/overview",
+    }};
     const popOffHtml = buildStatusPopoverHtml();
-    state.byocModal = {{ status: state.capabilities.byoc, capGb: "9.0", autoSync: true, showReadToken: false, busy: false, error: "" }};
+    state.byocModal = {{
+      status: state.capabilities.byoc,
+      bucketName: "fightcade-replays",
+      capGb: "9.0",
+      autoSync: true,
+      showAdvanced: false,
+      showReadToken: false,
+      busy: false,
+      error: "",
+    }};
     renderByocModal();
     const modalOffHtml = _elements["byocModalBody"].innerHTML;
 
+    // Expand Advanced drawer -> reveals Bucket Name, Rolling Cap, Auto-sync, and Separate Read-Only Token
+    toggleByocAdvancedDrawer();
+    const modalAdvHtml = _elements["byocModalBody"].innerHTML;
+
+    // Multi-PC: signed into hosted mode with has_byoc=true while this PC is not locally connected
+    state.capabilities.mode = "hosted_web";
+    state.auth = {{ authenticated: true, user: {{ discord_username: "AkumaMain" }}, quota: null, has_byoc: true }};
+    state.companionConnected = true;
+    state.companionAccountMismatch = false;
+    state.companionBridge = {{ connected: true, reachable: true }};
+    getCompanionToken = () => "comp_tok_test";
+    const popMultiPcHtml = buildStatusPopoverHtml();
+    state.byocModal = {{
+      status: state.capabilities.byoc,
+      cloudByocStatus: {{ connected: true, bucket_name: "my-existing-bucket" }},
+      bucketName: "my-existing-bucket",
+      capGb: "9.0",
+      autoSync: true,
+      showAdvanced: false,
+      showReadToken: false,
+      busy: false,
+      error: "",
+    }};
+    renderByocModal();
+    const modalMultiPcHtml = _elements["byocModalBody"].innerHTML;
+
+    state.capabilities.mode = "local_companion";
     state.capabilities.byoc = {{ connected: true, bucket_name: "my-3s-replays", account_id_masked: "0123••••cdef", cap_gb: 9.0, used_bytes: 1200000000, synced_count: 4, auto_sync: true }};
     const popOnHtml = buildStatusPopoverHtml();
     state.byocModal = {{ status: state.capabilities.byoc, capGb: "9.0", autoSync: true, busy: false, error: "" }};
@@ -633,8 +675,11 @@ sandbox._mockMatchesResp = mockMatchesResp;
       usernameRowHidden,
       hostedLatestHeroHtml,
       popOffHtml,
+      popMultiPcHtml,
       popOnHtml,
       modalOffHtml,
+      modalAdvHtml,
+      modalMultiPcHtml,
       modalOnHtml,
       activeViewAfterExplainer: state.activeView,
       scrolledIds: _scrolledIds,
@@ -661,13 +706,25 @@ sandbox._mockMatchesResp = mockMatchesResp;
     assert "Mobile Replay Sync" in res["popOffHtml"]
     assert "Set up →" in res["popOffHtml"]
     assert "Set up R2" not in res["popOffHtml"]
+    assert "● Linked on account" in res["popMultiPcHtml"]
+    assert "Enable on this PC →" in res["popMultiPcHtml"]
     assert "● my-3s-replays (1.2 / 9.0 GB)" in res["popOnHtml"]
     assert "Manage" in res["popOnHtml"]
 
     assert "Test &amp; Connect" in res["modalOffHtml"]
-    assert "Optional: Use a separate Read-Only token for fightcadelab.com" in res["modalOffHtml"]
+    assert "fightcade-replays" in res["modalOffHtml"]
+    assert "Open Storage Dashboard ↗" in res["modalOffHtml"]
+    assert "S3 Endpoint URL or Account ID" in res["modalOffHtml"]
+    assert "Optional: Use a separate Read-Only token for fightcadelab.com" not in res["modalOffHtml"]
+    assert "Optional: Use a separate Read-Only token for fightcadelab.com" in res["modalAdvHtml"]
+    assert "Rolling Cap (GB)" in res["modalAdvHtml"]
+    assert "Cloud storage is already linked on your account" in res["modalMultiPcHtml"]
+    assert "my-existing-bucket" in res["modalMultiPcHtml"]
+    assert "Disconnect from account" in res["modalMultiPcHtml"]
     assert "Why bring your own cloud storage? How Fightcade Lab stays free →" in res["modalOffHtml"]
     assert "—" not in res["modalOffHtml"] and "&mdash;" not in res["modalOffHtml"].lower()
+    assert "—" not in res["modalAdvHtml"] and "&mdash;" not in res["modalAdvHtml"].lower()
+    assert "—" not in res["modalMultiPcHtml"] and "&mdash;" not in res["modalMultiPcHtml"].lower()
 
     assert "1.20 / 9.0 GB" in res["modalOnHtml"]
     assert "Sync Recent Sets" in res["modalOnHtml"]

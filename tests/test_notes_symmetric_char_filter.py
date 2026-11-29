@@ -159,12 +159,12 @@ const out = vm.runInContext(`
   state.notesOppChar = "Ken";
   const mirrorMatch = getFilteredHubNotes().map(x => x.id);
 
-  // Card-click toggle flow:
-  // empty -> click Akuma -> [Akuma, ""]
-  // click Chun-Li -> [Akuma, Chun-Li]
-  // click Ken -> replaces slot 2 -> [Akuma, Ken]
-  // click Akuma (in slot 1) -> promotes slot 2 to slot 1 -> [Ken, ""]
-  // click Ken (in slot 1) -> ["", ""]
+  // Card-click toggle flow (side-aware dropdown mapping; symmetric matching preserved):
+  // empty -> click right-side Akuma ("opp") -> ["", "Akuma"]
+  // click left-side Chun-Li ("self") -> ["Chun-Li", "Akuma"]
+  // click right-side Ken ("opp") -> ["Chun-Li", "Ken"]
+  // click left-side Chun-Li ("self") -> toggles slot 1 off -> ["", "Ken"]
+  // click right-side Ken ("opp") -> toggles slot 2 off -> ["", ""]
   clearNotesFilters();
   toggleNotesCharFilter("opp", "Akuma");
   const t1 = [state.notesSelfChar, state.notesOppChar];
@@ -172,7 +172,7 @@ const out = vm.runInContext(`
   const t2 = [state.notesSelfChar, state.notesOppChar];
   toggleNotesCharFilter("opp", "Ken");
   const t3 = [state.notesSelfChar, state.notesOppChar];
-  toggleNotesCharFilter("self", "Akuma");
+  toggleNotesCharFilter("self", "Chun-Li");
   const t4 = [state.notesSelfChar, state.notesOppChar];
   toggleNotesCharFilter("opp", "Ken");
   const t5 = [state.notesSelfChar, state.notesOppChar];
@@ -212,9 +212,9 @@ console.log(JSON.stringify(out));
     # Both sides highlighted as active-f on reverse-order card
     assert res["highlightedCardHtml"].count("match-char-filter active-f") == 2
 
-    # Card-click toggle transitions
-    assert res["t1"] == ["Akuma", ""]
-    assert res["t2"] == ["Akuma", "Chun-Li"]
-    assert res["t3"] == ["Akuma", "Ken"]
-    assert res["t4"] == ["Ken", ""]
+    # Card-click toggle transitions (side-aware)
+    assert res["t1"] == ["", "Akuma"]
+    assert res["t2"] == ["Chun-Li", "Akuma"]
+    assert res["t3"] == ["Chun-Li", "Ken"]
+    assert res["t4"] == ["", "Ken"]
     assert res["t5"] == ["", ""]

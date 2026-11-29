@@ -1056,6 +1056,7 @@ def publish_moment_to_cloud(
             "shared_caption": shared_caption,
             "include_note_on_share": include_note_on_share,
             "hide_player_names": hide_player_names,
+            "rotate_share_token": bool(payload.get("rotate_share_token", False)),
             "title": title,
             "question": question,
             "note": note,

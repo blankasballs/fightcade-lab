@@ -205,8 +205,8 @@ function renderHomeWorkbench() {
       metaParts.push(`${latest.mobile_round_count || latest.round_count} rounds`);
     }
     if (latest.duration_s > 0) metaParts.push(formatDuration(latest.duration_s));
-    if (latest.status === "ready") {
-      metaParts.push(latest.has_overlay_data ? "Overlays ready" : "Generate overlays in Studio");
+    if (latest.status === "ready" && latest.has_overlay_data === false) {
+      metaParts.push("Generate overlays in Studio");
     }
 
     const playableWhileStreaming = (latest.status === "processing" || latest.status === "queued") && Number(latest.mobile_round_count || 0) > 0;

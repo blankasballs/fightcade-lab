@@ -42,6 +42,11 @@ from fightcade_analysis.fetch_replays import DEFAULT_UA
 from fightcade_analysis.round_renderer import mobile_manifest_path
 
 R2_ACCOUNT_ID_RE = re.compile(r"^[a-f0-9]{32}$", re.IGNORECASE)
+R2_ENDPOINT_URL_RE = re.compile(
+    r"^https://([a-f0-9]{32})(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com(?:/([a-z0-9][a-z0-9-]{1,61}[a-z0-9]))?/?$",
+    re.IGNORECASE,
+)
+R2_SETUP_DASHBOARD_URL = "https://dash.cloudflare.com/?to=/:account/r2/overview"
 R2_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 R2_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 BYOC_KEY_RE = re.compile(
@@ -89,11 +94,22 @@ class ByocCloudAuthError(ByocError):
 # Strict Validation & Masking Helpers
 # ---------------------------------------------------------------------------
 
+def extract_r2_account_id(raw: Any) -> tuple[str, str | None]:
+    """Extract a validated 32-hex Account ID (and optional bucket path segment) from raw ID or S3 Endpoint URL."""
+    clean = str(raw or "").strip()
+    if R2_ACCOUNT_ID_RE.match(clean):
+        return clean.lower(), None
+    m = R2_ENDPOINT_URL_RE.match(clean)
+    if m:
+        acct = m.group(1).lower()
+        bucket = m.group(2).lower() if m.group(2) else None
+        return acct, bucket
+    raise ValueError("account_id must be a valid 32-character hexadecimal Storage Account ID or S3 Endpoint URL")
+
+
 def validate_account_id(raw: Any) -> str:
-    clean = str(raw or "").strip().lower()
-    if not R2_ACCOUNT_ID_RE.match(clean):
-        raise ValueError("account_id must be a valid 32-character hexadecimal Storage Account ID")
-    return clean
+    acct, _ = extract_r2_account_id(raw)
+    return acct
 
 
 def validate_bucket_name(raw: Any) -> str:
@@ -499,6 +515,7 @@ def get_byoc_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
             "ok": True,
             "connected": False,
             "provider": "r2",
+            "setup_dashboard_url": R2_SETUP_DASHBOARD_URL,
             "account_id_masked": None,
             "bucket_name": None,
             "access_key_id_masked": None,
@@ -520,6 +537,7 @@ def get_byoc_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
         "ok": True,
         "connected": True,
         "provider": "r2",
+        "setup_dashboard_url": R2_SETUP_DASHBOARD_URL,
         "account_id_masked": mask_account_id(str(cfg.get("account_id") or "")),
         "bucket_name": str(cfg.get("bucket_name") or ""),
         "access_key_id_masked": mask_access_key_id(str(cfg.get("access_key_id") or "")),
@@ -605,8 +623,11 @@ def connect_byoc(
     cloud_token = _require_cloud_token(data_dir)
     existing = load_byoc_config(data_dir) or {}
 
-    account_id = validate_account_id(payload.get("account_id") or existing.get("account_id"))
-    bucket_name = validate_bucket_name(payload.get("bucket_name") or existing.get("bucket_name"))
+    account_id, url_bucket = extract_r2_account_id(payload.get("account_id") or existing.get("account_id"))
+    raw_bucket = str(payload.get("bucket_name") or "").strip()
+    if not raw_bucket and url_bucket:
+        raw_bucket = url_bucket
+    bucket_name = validate_bucket_name(raw_bucket or existing.get("bucket_name"))
     access_key_id = validate_access_key_id(payload.get("access_key_id") or existing.get("access_key_id"))
     raw_secret = str(payload.get("secret_access_key") or "").strip()
     if raw_secret:
