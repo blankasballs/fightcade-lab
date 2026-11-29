@@ -30,6 +30,8 @@ SolidCompression=yes
 WizardStyle=modern
 LicenseFile=..\LICENSE
 DisableProgramGroupPage=yes
+CloseApplications=yes
+CloseApplicationsFilter=FightcadeLabCompanion.exe
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
@@ -54,3 +56,4 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "--open"; Description: "Launch Fightcade Lab Companion now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Parameters: ""; Flags: nowait postinstall skipifnotsilent

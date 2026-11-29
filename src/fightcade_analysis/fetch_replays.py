@@ -25,12 +25,13 @@ from typing import Any, Callable
 
 import requests
 
+from fightcade_analysis.version import COMPANION_VERSION
+
 API_URLS = (
     "https://web.fightcade.com/api/",
     "https://www.fightcade.com/api/",
 )
 REPLAY_REDIRECT_BASE = "https://replay.fightcade.com"
-COMPANION_VERSION = "0.1"
 DEFAULT_UA = f"FightcadeLab-Companion/{COMPANION_VERSION} (+https://fightcadelab.com)"
 # Strict exponential backoff ladder: 30s -> 2m -> 10m -> pause (FightcadeRateLimitError)
 DEFAULT_BACKOFF_SCHEDULE: tuple[float, ...] = (30.0, 120.0, 600.0)

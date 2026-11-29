@@ -103,18 +103,26 @@ function renderHomeWorkbench() {
         : "";
       let companionCta = "";
       let companionHint = "";
-      if (mismatch) {
+      const uriFallback = state.companionUriRegistered === false
+        ? ` If the button doesn't open, right-click the Fightcade Lab tray icon and choose Pair Browser.`
+        : "";
+      if (state.companionOutdated) {
+        const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
+        const ctaText = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
+        companionCta = `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">${esc(ctaText)}</a>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your installed Windows Companion is outdated. Install the latest version to reconnect Replay Studio and Takeover.</div>`;
+      } else if (mismatch) {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`;
-        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>`;
       } else if (state.companionTokenStale) {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion</a>`;
-        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Reconnect needed: your Companion pairing expired or was rotated. Click Reconnect Companion to pair again.</div>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Reconnect needed: your Companion pairing expired or was rotated. Click Reconnect Companion to pair again.${uriFallback}</div>`;
       } else if (reachable) {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
-        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>`;
       } else if (hasCompanion) {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
-        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;
+        companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).${uriFallback}</div>`;
       } else {
         companionCta = `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;

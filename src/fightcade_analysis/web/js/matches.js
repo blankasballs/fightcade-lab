@@ -152,14 +152,36 @@ function renderHostedByocFunnel(isSignedIn) {
     return;
   }
 
+  if (state.companionOutdated) {
+    const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
+    const ctaText = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
+    host.innerHTML = `
+      <div class="card byoc-funnel-card">
+        <div class="hero-eyebrow"><span class="dot"></span><span>COMPANION UPDATE REQUIRED</span></div>
+        <h2 class="byoc-funnel-title">Update your Fightcade Lab Companion</h2>
+        <p class="byoc-funnel-copy">
+          Your installed Windows Companion${state.companionVersion ? ` (v${esc(state.companionVersion)})` : ""} is too old for this version of Fightcade Lab. Install the latest version to reconnect your local matches and Replay Takeover.
+        </p>
+        <div class="row" style="gap:8px; margin-top:14px;">
+          <a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">${esc(ctaText)}</a>
+          <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const uriFallback = state.companionUriRegistered === false
+    ? ` If the button doesn't open, right-click the Fightcade Lab tray icon and choose Pair Browser.`
+    : "";
   const connectBtn = mismatch
     ? `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`
     : `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
 
   if (hasCompanion) {
     const hintHtml = reachable
-      ? `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`
-      : `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>`;
+      ? `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>`
+      : `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).${uriFallback}</div>`;
     host.innerHTML = `
       <div class="card byoc-funnel-card">
         <div class="hero-eyebrow"><span class="dot"></span><span>DESKTOP COMPANION OFFLINE</span></div>

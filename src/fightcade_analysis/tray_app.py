@@ -37,6 +37,11 @@ from fightcade_analysis.companion_bridge import (
 from fightcade_analysis.env_config import DEFAULT_DATA_DIR, is_frozen_runtime
 from fightcade_analysis.mobile_ui import WEB_ASSETS_DIR
 from fightcade_analysis.server import DEFAULT_HOST, DEFAULT_PORT, create_server
+from fightcade_analysis.updater import (
+    DEFAULT_RELEASES_URL,
+    check_for_companion_update,
+    start_companion_update,
+)
 from fightcade_analysis.uri_scheme import (
     dispatch_companion_uri,
     is_uri_scheme_registered,
@@ -115,6 +120,7 @@ WM_DESTROY = 0x0002
 WM_COMMAND = 0x0111
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
+WM_TRAY_QUIT = WM_USER + 21
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
@@ -166,6 +172,7 @@ CMD_ACTIVITY_LOG = 1003
 CMD_TOGGLE_STARTUP = 1004
 CMD_REGISTER_URI = 1005
 CMD_PAIR_BROWSER = 1006
+CMD_UPDATE_COMPANION = 1007
 CMD_QUIT = 1099
 
 MF_BYCOMMAND = 0x00000000
@@ -255,9 +262,13 @@ def build_tray_popup_menu(
     watcher_paused: bool,
     startup_enabled: bool,
     uri_registered: bool,
+    update_available_version: str | None = None,
 ) -> Any:
     """Create and populate the Win32 tray context menu with 64-bit-safe Unicode labels."""
     hmenu = user32.CreatePopupMenu()
+    if update_available_version:
+        user32.AppendMenuW(hmenu, MF_STRING, CMD_UPDATE_COMPANION, f"Update Available (v{update_available_version})")
+        user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
     user32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, "Open Fightcade Lab")
     user32.AppendMenuW(hmenu, MF_STRING, CMD_PAIR_BROWSER, "Pair Browser")
     pause_label = "Resume Auto-Capture" if watcher_paused else "Pause Auto-Capture"
@@ -307,11 +318,36 @@ class CompanionTrayController:
         self.server: Any | None = None
         self._server_thread: threading.Thread | None = None
         self._remote_cfg: dict[str, Any] = {}
+        self._update_available_version: str | None = None
+        self._update_releases_url: str = DEFAULT_RELEASES_URL
+        self._update_check_timer: threading.Timer | None = None
+        self._tray_hwnd: int = 0
+        self._tray_user32: Any | None = None
 
     @property
     def url(self) -> str:
         display_host = "127.0.0.1" if self.host in ("0.0.0.0", "::", "") else self.host
         return f"http://{display_host}:{self.port}/"
+
+    def request_graceful_exit(self) -> None:
+        """Cleanly stop the Companion backend and exit the Win32 tray loop (used for in-place updates)."""
+        self.logger.info("Graceful Companion exit requested for update.")
+        self.stop_backend()
+        if self._tray_hwnd and self._tray_user32 is not None:
+            try:
+                self._tray_user32.PostMessageW(self._tray_hwnd, WM_TRAY_QUIT, 0, 0)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _run_background_update_check(self) -> None:
+        try:
+            info = check_for_companion_update(self.data_dir)
+            if info.get("ok") and info.get("update_available") and info.get("latest_version"):
+                self._update_available_version = str(info["latest_version"])
+                self._update_releases_url = str(info.get("releases_url") or DEFAULT_RELEASES_URL)
+                self.logger.info("Companion update available: v%s", self._update_available_version)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.debug("Background update check failed: %s", exc)
 
     def start_backend(self) -> None:
         self.logger.info("Starting Fightcade Lab Companion on %s (data=%s)", self.url, self.data_dir)
@@ -328,6 +364,7 @@ class CompanionTrayController:
             data_dir=self.data_dir,
             auto_refresh_index=False,
             watch_matches=self.watch_matches,
+            on_update_restart=self.request_graceful_exit,
         )
         self._server_thread = threading.Thread(
             target=self.server.serve_forever,
@@ -335,10 +372,18 @@ class CompanionTrayController:
             daemon=True,
         )
         self._server_thread.start()
+        if self._update_check_timer is not None:
+            self._update_check_timer.cancel()
+        self._update_check_timer = threading.Timer(15.0, self._run_background_update_check)
+        self._update_check_timer.daemon = True
+        self._update_check_timer.start()
         if self.open_browser_on_start:
             self.open_web_ui()
 
     def stop_backend(self) -> None:
+        if self._update_check_timer is not None:
+            self._update_check_timer.cancel()
+            self._update_check_timer = None
         if self.server is not None:
             self.logger.info("Stopping Fightcade Lab Companion...")
             try:
@@ -388,9 +433,22 @@ class CompanionTrayController:
         else:
             webbrowser.open(self.log_path.as_uri())
 
+    def trigger_tray_update(self) -> None:
+        """Run verified 1-click self-updater when frozen, or open GitHub Releases when running from source."""
+        if not is_frozen_runtime():
+            webbrowser.open(self._update_releases_url or DEFAULT_RELEASES_URL)
+            return
+        try:
+            start_companion_update(self.data_dir, on_restart_requested=self.request_graceful_exit)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("Tray update launch failed (%s); opening releases page", exc)
+            webbrowser.open(self._update_releases_url or DEFAULT_RELEASES_URL)
+
     def handle_menu_command(self, cmd_id: int) -> bool:
         """Execute a tray menu command. Returns False when Quit was requested."""
-        if cmd_id == CMD_OPEN:
+        if cmd_id == CMD_UPDATE_COMPANION:
+            self.trigger_tray_update()
+        elif cmd_id == CMD_OPEN:
             self.open_web_ui()
         elif cmd_id == CMD_PAIR_BROWSER:
             self.open_pair_browser()
@@ -449,6 +507,7 @@ class CompanionTrayController:
                 watcher_paused=self.is_watcher_paused(),
                 startup_enabled=is_start_with_windows_enabled(),
                 uri_registered=is_uri_scheme_registered(),
+                update_available_version=self._update_available_version,
             )
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
@@ -463,6 +522,9 @@ class CompanionTrayController:
                     self.open_web_ui()
                 elif lparam == WM_RBUTTONUP:
                     _show_menu(hwnd)
+                return 0
+            if msg == WM_TRAY_QUIT:
+                user32.DestroyWindow(hwnd)
                 return 0
             if msg == WM_COMMAND:
                 cmd_id = wparam & 0xFFFF
@@ -485,6 +547,8 @@ class CompanionTrayController:
 
         hwnd = user32.CreateWindowExW(0, cls_name, "Fightcade Lab Companion", 0, 0, 0, 0, 0, None, None, hinst, None)
         hwnd_ref[0] = hwnd
+        self._tray_hwnd = hwnd
+        self._tray_user32 = user32
 
         hicon, owns_icon = _load_tray_icon(user32)
         nid = _NOTIFYICONDATAW()

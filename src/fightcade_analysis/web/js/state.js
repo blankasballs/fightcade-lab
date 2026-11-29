@@ -9,6 +9,9 @@ const COMPANION_BASE = String(
 ).replace(/\/+$/, "");
 const GITHUB_REPO_URL = BOOT.githubRepoUrl || "https://github.com/blankasballs/fightcade-lab";
 const DMCA_CONTACT_EMAIL = BOOT.dmcaContactEmail || "dmca@fightcadelab.com";
+const MIN_COMPANION_VERSION = String(BOOT.minCompanionVersion || "").trim();
+const LATEST_COMPANION_VERSION = String(BOOT.latestCompanionVersion || "").trim();
+const LATEST_INSTALLER_URL = String(BOOT.latestInstallerUrl || "").trim();
 
 const PRESET_TAGS = Array.isArray(BOOT.presetTags) ? BOOT.presetTags : [
   "Mistake", "Question", "Good Play", "Opp Habit",
@@ -95,6 +98,11 @@ const state = {
   companionBridge: { connected: false, reachable: false, install_id: null, cloud_user_id: null },
   companionAccountMismatch: false,
   companionTokenStale: false,
+  companionVersion: null,
+  companionOutdated: false,
+  companionUpdateAvailable: false,
+  companionUriRegistered: true,
+  companionUpdate: { status: "idle", progress_pct: 0, target_version: null, error: null, busy: false },
 
   // Navigation & Browser History
   activeView: "home", // home | matches | notes | insights | studio | report | shared_moment | shared_playlist
@@ -296,6 +304,8 @@ const _WORKBENCH_API_PREFIXES = [
   "/api/cloud/sync",
   "/api/diagnostics/preview",
   "/api/diagnostics/send",
+  "/api/companion/update-status",
+  "/api/companion/update",
   "/api/status",
   "/api/capabilities",
   "/api/settings",
@@ -1477,6 +1487,185 @@ function syncModeAndStatusChrome() {
   }
 }
 
+function parseSemver(raw) {
+  const s = String(raw || "").trim().replace(/^v/i, "");
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(s);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function getCompanionReleasesUrl() {
+  return `${GITHUB_REPO_URL.replace(/\/+$/, "")}/releases`;
+}
+
+function getCompanionUpdateDownloadUrl() {
+  return LATEST_INSTALLER_URL || getCompanionReleasesUrl();
+}
+
+function formatCompanionUpdateRange() {
+  const cur = state.companionVersion ? `v${String(state.companionVersion).replace(/^v/i, "")}` : "";
+  const latest = LATEST_COMPANION_VERSION ? `v${LATEST_COMPANION_VERSION.replace(/^v/i, "")}` : "";
+  if (cur && latest) return `${cur} -> ${latest}`;
+  if (latest) return latest;
+  return "";
+}
+
+let _companionUpdatePollTimer = null;
+let _companionRestartProbeTimer = null;
+
+function _clearCompanionUpdateTimers() {
+  if (_companionUpdatePollTimer) {
+    clearTimeout(_companionUpdatePollTimer);
+    _companionUpdatePollTimer = null;
+  }
+  if (_companionRestartProbeTimer) {
+    clearTimeout(_companionRestartProbeTimer);
+    _companionRestartProbeTimer = null;
+  }
+}
+
+function _syncCompanionUpdateUi() {
+  if (typeof updateStatusPillUi === "function") updateStatusPillUi();
+  if (typeof isStatusPopoverOpen === "function" && isStatusPopoverOpen() && typeof renderStatusPopover === "function") {
+    renderStatusPopover();
+  }
+}
+
+function _startCompanionRestartReprobe(attempt = 0) {
+  if (_companionRestartProbeTimer) clearTimeout(_companionRestartProbeTimer);
+  if (attempt >= 40) {
+    state.companionUpdate = {
+      ...state.companionUpdate,
+      status: "error",
+      busy: false,
+      error: "Companion did not reconnect yet. Open Fightcade Lab Companion from the Start Menu or refresh.",
+    };
+    _syncCompanionUpdateUi();
+    return;
+  }
+  _companionRestartProbeTimer = setTimeout(async () => {
+    const ok = await probeLocalCompanion({ forceHydrate: true });
+    if (ok && !state.companionUpdateAvailable && !state.companionOutdated) {
+      _clearCompanionUpdateTimers();
+      state.companionUpdate = { status: "idle", progress_pct: 100, target_version: null, error: null, busy: false };
+      _syncCompanionUpdateUi();
+      toast("Fightcade Lab Companion updated!");
+      return;
+    }
+    _startCompanionRestartReprobe(attempt + 1);
+  }, 1500);
+}
+
+function _pollCompanionUpdateStatus() {
+  if (_companionUpdatePollTimer) clearTimeout(_companionUpdatePollTimer);
+  _companionUpdatePollTimer = setTimeout(async () => {
+    try {
+      const st = await (isHostedMode() ? companionApi("/api/companion/update-status") : api("/api/companion/update-status"));
+      const phase = String((st && st.status) || "idle");
+      state.companionUpdate = {
+        status: phase,
+        progress_pct: Number((st && st.progress_pct) || 0),
+        target_version: (st && st.target_version) || LATEST_COMPANION_VERSION || null,
+        error: (st && st.error) || null,
+        busy: ["checking", "verifying", "downloading", "installing"].includes(phase),
+      };
+      _syncCompanionUpdateUi();
+      if (phase === "installing") {
+        state.companionUpdate.status = "restarting";
+        state.companionUpdate.busy = true;
+        _syncCompanionUpdateUi();
+        _startCompanionRestartReprobe(0);
+        return;
+      }
+      if (phase === "ready_manual") {
+        state.companionUpdate.busy = false;
+        _syncCompanionUpdateUi();
+        toast("Verified installer downloaded locally. Run it to install, or pull the latest source.");
+        return;
+      }
+      if (phase === "error") {
+        state.companionUpdate.busy = false;
+        _syncCompanionUpdateUi();
+        toast("Update failed: " + (state.companionUpdate.error || "Please download manually."));
+        return;
+      }
+      if (state.companionUpdate.busy) {
+        _pollCompanionUpdateStatus();
+      }
+    } catch (_) {
+      // Companion likely closed to allow Inno Setup to replace binaries
+      state.companionUpdate = {
+        ...state.companionUpdate,
+        status: "restarting",
+        busy: true,
+        error: null,
+      };
+      _syncCompanionUpdateUi();
+      _startCompanionRestartReprobe(0);
+    }
+  }, 750);
+}
+
+async function triggerCompanionUpdateNow() {
+  if (state.companionUpdate && state.companionUpdate.busy) return null;
+  _clearCompanionUpdateTimers();
+  state.companionUpdate = {
+    status: "checking",
+    progress_pct: 0,
+    target_version: LATEST_COMPANION_VERSION || null,
+    error: null,
+    busy: true,
+  };
+  _syncCompanionUpdateUi();
+  try {
+    const reqOpts = { method: "POST", body: JSON.stringify({ confirm: true }) };
+    const res = await (isHostedMode() ? companionApi("/api/companion/update", reqOpts) : api("/api/companion/update", reqOpts));
+    const phase = String((res && res.status) || "verifying");
+    state.companionUpdate = {
+      status: phase,
+      progress_pct: 0,
+      target_version: (res && res.target_version) || LATEST_COMPANION_VERSION || null,
+      error: null,
+      busy: true,
+    };
+    _syncCompanionUpdateUi();
+    _pollCompanionUpdateStatus();
+    return res;
+  } catch (err) {
+    state.companionUpdate = {
+      status: "idle",
+      progress_pct: 0,
+      target_version: LATEST_COMPANION_VERSION || null,
+      error: null,
+      busy: false,
+    };
+    if (err && err.status === 404) {
+      const dlUrl = getCompanionUpdateDownloadUrl();
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(dlUrl, "_blank", "noopener");
+      }
+      _syncCompanionUpdateUi();
+      toast("Your current Companion needs a manual update once. Opened the latest installer download.");
+      return { ok: false, fallback_manual: true, url: dlUrl };
+    }
+    state.companionUpdate.status = "error";
+    state.companionUpdate.error = (err && err.message) ? err.message : "Could not start update";
+    _syncCompanionUpdateUi();
+    toast("Update could not start: " + state.companionUpdate.error);
+    return null;
+  }
+}
+
 async function probeLocalCompanion({ forceHydrate = false } = {}) {
   if (!isHostedMode()) return false;
   if (isMobileDevice()) {
@@ -1484,6 +1673,10 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     state.companionConnected = false;
     state.companionAccountMismatch = false;
     state.companionTokenStale = false;
+    state.companionVersion = null;
+    state.companionOutdated = false;
+    state.companionUpdateAvailable = false;
+    state.companionUriRegistered = true;
     syncModeAndStatusChrome();
     return false;
   }
@@ -1492,6 +1685,10 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     state.companionConnected = false;
     state.companionAccountMismatch = false;
     state.companionTokenStale = false;
+    state.companionVersion = null;
+    state.companionOutdated = false;
+    state.companionUpdateAvailable = false;
+    state.companionUriRegistered = true;
     syncModeAndStatusChrome();
     return false;
   }
@@ -1502,6 +1699,32 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     const pingUid = res.cloud_user_id ? String(res.cloud_user_id) : "";
     const mismatch = Boolean(pingUid && myUid && pingUid !== myUid);
     state.companionAccountMismatch = mismatch;
+
+    const pingVer = String(res.version || res.companion_version || "").trim() || null;
+    state.companionVersion = pingVer;
+    state.companionUriRegistered = res.uri_scheme_registered !== false;
+    const minVer = String((window.__FC_BOOTSTRAP__ && window.__FC_BOOTSTRAP__.minCompanionVersion) || MIN_COMPANION_VERSION || "").trim();
+    const latestVer = String((window.__FC_BOOTSTRAP__ && window.__FC_BOOTSTRAP__.latestCompanionVersion) || LATEST_COMPANION_VERSION || "").trim();
+    const cmpMin = (pingVer && minVer) ? compareSemver(pingVer, minVer) : null;
+    const cmpLatest = (pingVer && latestVer) ? compareSemver(pingVer, latestVer) : null;
+    state.companionOutdated = Boolean(cmpMin !== null && cmpMin < 0);
+    state.companionUpdateAvailable = Boolean(cmpLatest !== null && cmpLatest < 0);
+
+    if (state.companionOutdated) {
+      state.companionBridge = {
+        connected: false,
+        reachable: true,
+        install_id: res.install_id || null,
+        cloud_user_id: pingUid || null,
+      };
+      state.companionConnected = false;
+      state.companionTokenStale = false;
+      state.capabilities.can_takeover = false;
+      syncModeAndStatusChrome();
+      if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+      if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
+      return false;
+    }
 
     if (mismatch) {
       state.companionBridge = {
@@ -1539,7 +1762,7 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
         };
         state.companionConnected = true;
         state.companionTokenStale = false;
-        syncProCorpusGateUi();
+        if (typeof syncProCorpusGateUi === "function") syncProCorpusGateUi();
         syncModeAndStatusChrome();
         if (!wasBound || forceHydrate) {
           if (typeof loadFocusGoals === "function") loadFocusGoals();
@@ -1595,6 +1818,10 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
     state.companionConnected = false;
     state.companionAccountMismatch = false;
+    state.companionVersion = null;
+    state.companionOutdated = false;
+    state.companionUpdateAvailable = false;
+    state.companionUriRegistered = true;
     state.capabilities.can_takeover = false;
     syncModeAndStatusChrome();
     return false;

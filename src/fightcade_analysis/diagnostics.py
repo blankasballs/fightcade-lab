@@ -107,22 +107,10 @@ def clear_diagnostics_runtime_state() -> None:
 
 
 def get_app_version() -> str:
-    """Return installed package version or fallback from pyproject.toml."""
-    try:
-        v = importlib.metadata.version("fightcade-analysis")
-        if v:
-            return str(v)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
-        if pyproject.is_file():
-            m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
-            if m:
-                return m.group(1).strip()
-    except Exception:  # noqa: BLE001
-        pass
-    return "0.1.0"
+    """Return canonical Companion version string."""
+    from fightcade_analysis.version import COMPANION_VERSION
+
+    return COMPANION_VERSION
 
 
 def get_os_info() -> str:

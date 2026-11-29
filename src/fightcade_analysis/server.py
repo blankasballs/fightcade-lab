@@ -66,6 +66,7 @@ from fightcade_analysis.env_config import (
     save_app_config,
 )
 from fightcade_analysis.fetch_replays import FightcadeRateLimitError
+from fightcade_analysis.version import COMPANION_VERSION
 from fightcade_analysis.focus_goals import (
     MAX_ACTIVE_GOALS,
     create_focus_goal,
@@ -153,6 +154,12 @@ from fightcade_analysis.share_export import (
 )
 from fightcade_analysis.takeover import TakeoverManager, get_windows_desktop_name
 from fightcade_analysis.takeover_responses import TakeoverExportWatcher
+from fightcade_analysis.updater import (
+    UpdateError,
+    UpdateInProgressError,
+    get_update_status,
+    start_companion_update,
+)
 from fightcade_analysis.uri_scheme import is_uri_scheme_registered, register_uri_scheme
 
 DEFAULT_HOST = "127.0.0.1"
@@ -201,6 +208,7 @@ _CROSS_ORIGIN_GET_EXACT = frozenset(
         "/api/settings",
         "/api/byoc/status",
         "/api/diagnostics/preview",
+        "/api/companion/update-status",
     }
 )
 _CROSS_ORIGIN_MEDIA_PREFIXES = ("/replays/", "/responses/", "/clips/", "/share_exports/")
@@ -208,6 +216,7 @@ _CROSS_ORIGIN_POST_EXACT = frozenset(
     {
         "/api/companion/pair",
         "/api/companion/unpair",
+        "/api/companion/update",
         "/api/watcher/pause",
         "/api/onboarding",
         "/api/matches/refresh",
@@ -422,6 +431,7 @@ def compute_capabilities(
     return {
         "ok": True,
         "mode": "local_companion",
+        "companion_version": COMPANION_VERSION,
         "owner": detect_default_username(data_root),
         "can_takeover": can_takeover,
         "interactive_desktop": bool(is_interactive),
@@ -496,6 +506,7 @@ def make_handler(
     async_bake_drills: bool = True,
     pro_corpus_enabled: bool | None = None,
     bound_host: str = DEFAULT_HOST,
+    on_update_restart: Callable[[], None] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     data_root = data_dir.resolve()
     reports_dir = data_root / "reports"
@@ -971,8 +982,9 @@ def make_handler(
                         "ok": True,
                         "service": "fightcade-lab-companion",
                         "mode": "local_companion",
-                        "version": "0.1.2",
-                        "companion_version": "0.1.2",
+                        "version": COMPANION_VERSION,
+                        "companion_version": COMPANION_VERSION,
+                        "uri_scheme_registered": is_uri_scheme_registered(),
                         "install_id": pairing["install_id"],
                         "paired": pairing["paired"],
                         "has_cloud_token": bool(pairing.get("has_cloud_token", False)),
@@ -982,6 +994,10 @@ def make_handler(
                         "pro_corpus_enabled": _is_pro_corpus_allowed(),
                     },
                 )
+                return
+
+            if req_path == "/api/companion/update-status":
+                self._send_json(HTTPStatus.OK, get_update_status(data_root, refresh_if_stale=False))
                 return
 
             if req_path == "/api/onboarding":
@@ -1366,6 +1382,7 @@ def make_handler(
                 "/api/companion/pair-start",
                 "/api/companion/pair",
                 "/api/companion/unpair",
+                "/api/companion/update",
                 "/api/watcher/pause",
                 "/api/onboarding",
                 "/api/byoc/connect",
@@ -1449,6 +1466,34 @@ def make_handler(
             if req_path == "/api/companion/unpair":
                 cancel_pending_metadata_sync(data_root)
                 self._send_json(HTTPStatus.OK, revoke_pairing(data_root))
+                return
+
+            if req_path == "/api/companion/update":
+                if payload.get("confirm") is not True:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "Companion update requires explicit confirm: true"},
+                    )
+                    return
+                try:
+                    # Strictly ignore any caller-supplied URL, version, path, or hash.
+                    res = start_companion_update(
+                        data_root,
+                        on_restart_requested=on_update_restart,
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                except UpdateInProgressError as exc:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {"ok": False, "error": str(exc), "code": exc.code, "state": get_update_status(data_root)},
+                    )
+                except UpdateError as exc:
+                    self._send_json(
+                        HTTPStatus(exc.status_code),
+                        {"ok": False, "error": str(exc), "code": exc.code},
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
 
             if req_path == "/api/watcher/pause":
@@ -2397,6 +2442,7 @@ def create_server(
     watch_matches: bool = False,
     auto_mobile_render: bool = True,
     watch_responses: bool | None = None,
+    on_update_restart: Callable[[], None] | None = None,
 ) -> ThreadingHTTPServer:
     owned_workers: list[Any] = []
     proc_queue_holder: list[ProcessingQueue] = []
@@ -2443,6 +2489,7 @@ def create_server(
         async_bake_drills=async_bake_drills,
         pro_corpus_enabled=pro_corpus_enabled,
         bound_host=host,
+        on_update_restart=on_update_restart,
     )
     srv = _FightcadeHTTPServer((host, port), handler_cls)
 

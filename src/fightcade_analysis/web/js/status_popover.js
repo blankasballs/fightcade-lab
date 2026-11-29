@@ -137,6 +137,12 @@ function updateStatusPillUi() {
   }
 
   if (!isLocal) {
+    if (state.companionOutdated) {
+      pill.classList.add("busy");
+      pillDot.classList.add("busy");
+      pillTxt.textContent = "Update Needed";
+      return;
+    }
     if (state.companionAccountMismatch) {
       pillTxt.textContent = "Reconnect Companion";
       return;
@@ -243,6 +249,25 @@ function buildStatusPopoverHtml() {
     const mismatch = Boolean(state.companionAccountMismatch);
     const displayName = (state.auth && state.auth.user && state.auth.user.discord_username) || "this account";
     const pairedOnline = Boolean(caps.companion_paired && caps.can_takeover);
+    const uriFallbackHint = state.companionUriRegistered === false
+      ? `<div style="font-size:11px; color:var(--muted); margin-top:6px; line-height:1.35;">If the button doesn't open, right-click the Fightcade Lab tray icon and choose Pair Browser.</div>`
+      : "";
+
+    if (state.companionOutdated) {
+      const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
+      const ctaLabel = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
+      const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
+      return `
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="font-size:13.5px;">Desktop Companion</strong>
+          <span class="pill busy">Update Required</span>
+        </div>
+        <div class="pop-summary">Your installed Windows Companion${state.companionVersion ? ` (v${esc(state.companionVersion)})` : ""} is too old for this version of Fightcade Lab. Update once to restore local Replay Studio and Takeover.</div>
+        <div class="pop-section">
+          <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="${releasesHref}" target="_blank" rel="noopener">${esc(ctaLabel)}</a>
+        </div>
+      `;
+    }
 
     if (mismatch) {
       return `
@@ -254,6 +279,7 @@ function buildStatusPopoverHtml() {
         <div class="pop-section">
           <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+          ${uriFallbackHint}
         </div>
       `;
     }
@@ -268,6 +294,7 @@ function buildStatusPopoverHtml() {
         <div class="pop-section">
           <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Reconnect Companion</a>
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+          ${uriFallbackHint}
         </div>
       `;
     }
@@ -282,6 +309,7 @@ function buildStatusPopoverHtml() {
         <div class="pop-section">
           <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="fightcadelab://pair">Connect Companion</a>
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+          ${uriFallbackHint}
         </div>
       `;
     }
@@ -465,12 +493,42 @@ function buildStatusPopoverHtml() {
     `
     : "";
 
+  let updateBannerHtml = "";
+  const upd = state.companionUpdate || { status: "idle", progress_pct: 0, busy: false, error: null };
+  const latestVerStr = String((window.__FC_BOOTSTRAP__ && window.__FC_BOOTSTRAP__.latestCompanionVersion) || LATEST_COMPANION_VERSION || "").trim();
+  if (state.companionUpdateAvailable || upd.busy || upd.status === "error") {
+    const targetVer = upd.target_version || latestVerStr || "";
+    const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
+    let btnLabel = "Update Now";
+    if (upd.status === "checking") btnLabel = "Checking...";
+    else if (upd.status === "verifying") btnLabel = "Verifying...";
+    else if (upd.status === "downloading") btnLabel = upd.progress_pct > 0 ? `Downloading ${upd.progress_pct}%...` : "Downloading...";
+    else if (upd.status === "installing" || upd.status === "restarting") btnLabel = "Restarting Companion...";
+    const errLine = upd.status === "error" && upd.error
+      ? `<div style="font-size:11px; color:var(--red); margin-top:5px;">${esc(upd.error)}</div>`
+      : "";
+    updateBannerHtml = `
+      <div class="pop-update-banner" onclick="event.stopPropagation()">
+        <div class="row-between" style="gap:8px; margin-bottom:6px;">
+          <strong style="font-size:12.5px;">Update available${targetVer ? ` (v${esc(targetVer)})` : ""}</strong>
+          ${state.companionVersion ? `<span style="font-size:11px; color:var(--muted);">v${esc(state.companionVersion)}</span>` : ""}
+        </div>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap;">
+          <button id="btnPopUpdateNow" type="button" class="sm primary" onclick="event.stopPropagation(); triggerCompanionUpdateNow()" ${upd.busy ? "disabled" : ""}>${esc(btnLabel)}</button>
+          <a class="link-btn" style="font-size:11.5px;" href="${releasesHref}" target="_blank" rel="noopener">Download manually →</a>
+        </div>
+        ${errLine}
+      </div>
+    `;
+  }
+
   return `
     <div class="row-between" style="margin-bottom:4px;">
       <strong style="font-size:13.5px;">Desktop Companion</strong>
       <span class="pill ${statusPillCls}">${esc(statusPillLabel)}</span>
     </div>
     <div class="pop-summary">${esc(summaryText)}</div>
+    ${updateBannerHtml}
     ${warningHtml}
     ${activityHtml}
     <div class="pop-section">

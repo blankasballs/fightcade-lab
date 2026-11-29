@@ -243,6 +243,12 @@ button.is-busy:disabled {
   background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45);
   color: var(--amber-fg);
 }
+.pop-update-banner {
+  margin-top: 8px; padding: 9px 10px; border-radius: 9px;
+  font-size: 12px; line-height: 1.4;
+  background: rgba(56, 189, 248, 0.10); border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--text);
+}
 .pop-job-item { margin-bottom: 8px; }
 .pop-job-item:last-child { margin-bottom: 0; }
 .pop-kv-row {

@@ -31,6 +31,27 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]" pillow imageio-ffmpeg nuitka ordered-set zstandard
 
+      - name: Verify Companion version matches release tag
+        shell: pwsh
+        run: |
+          python -c "
+          import os, re
+          from pathlib import Path
+          from fightcade_analysis.version import COMPANION_VERSION, parse_semver
+
+          parse_semver(COMPANION_VERSION)
+          pyp = Path('pyproject.toml').read_text(encoding='utf-8')
+          m = re.search(r'^version\s*=\s*\"([^\"]+)\"', pyp, re.MULTILINE)
+          assert m and m.group(1) == COMPANION_VERSION, f'pyproject.toml ({m and m.group(1)}) != COMPANION_VERSION ({COMPANION_VERSION})'
+
+          ref_type = os.environ.get('GITHUB_REF_TYPE', '')
+          ref_name = os.environ.get('GITHUB_REF_NAME', '')
+          if ref_type == 'tag' and ref_name.startswith('v'):
+              tag_ver = ref_name[1:]
+              assert tag_ver == COMPANION_VERSION, f'Tag {ref_name} does not match COMPANION_VERSION={COMPANION_VERSION}! Bump version.py and pyproject.toml before tagging.'
+          print(f'Version check passed: COMPANION_VERSION={COMPANION_VERSION}')
+          "
+
       - name: Run Companion unit test suite (including frozen-import isolation & safety checks)
         run: |
           pytest tests/ --ignore=tests/test_coaching.py --ignore=tests/test_habit_rollup.py --ignore=tests/test_hybrid_habits.py --ignore=tests/test_index.py --ignore=tests/test_insights_pro_search.py --ignore=tests/test_segmentation.py --ignore=tests/test_sequence_search.py --ignore=tests/test_audio_and_benchmarks.py --ignore=tests/test_features.py -v
@@ -77,7 +98,7 @@ jobs:
       - name: Build zero-UAC per-user Windows installer (Inno Setup)
         shell: pwsh
         run: |
-          $ver = "0.1.0"
+          $ver = (python -c "from fightcade_analysis.version import COMPANION_VERSION; print(COMPANION_VERSION)").Trim()
           if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match '^v(.+)$') {
             $ver = $Matches[1]
           }
