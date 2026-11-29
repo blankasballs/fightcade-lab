@@ -531,13 +531,13 @@ class TakeoverManager:
                 env["FC_LOOP_DELAY"] = str(req["loop_delay"])
             if req["start_paused"] is not None:
                 env["FC_START_PAUSED"] = "1" if req["start_paused"] else "0"
+            sel_dir = self.data_dir / "selections"
+            sel_dir.mkdir(parents=True, exist_ok=True)
+            env["FC_TRAINING_SETTINGS"] = str((sel_dir / "takeover_training.cfg").resolve())
             g_dir = resolve_grouflon_dir(launch_exe)
             if g_dir is not None:
                 env["FC_GROUFLON_TRAINING"] = "1"
                 env["FC_GROUFLON_DIR"] = str(g_dir)
-                sel_dir = self.data_dir / "selections"
-                sel_dir.mkdir(parents=True, exist_ok=True)
-                env["FC_TRAINING_SETTINGS"] = str((sel_dir / "takeover_training.cfg").resolve())
             else:
                 env["FC_GROUFLON_TRAINING"] = "0"
 

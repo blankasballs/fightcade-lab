@@ -177,7 +177,7 @@ def test_takeover_manager_passes_fc_note_and_filters_default_bookmark_notes(tmp_
         popen_fn=fake_popen,
     )
 
-    # 1. Explicit multiline note encoded into FC_NOTE
+    # 1. Explicit multiline note encoded into FC_NOTE + FC_TRAINING_SETTINGS always set even without Grouflon
     res1 = mgr.launch(
         {
             "quark_id": "1795499797641-7540",
@@ -189,6 +189,7 @@ def test_takeover_manager_passes_fc_note_and_filters_default_bookmark_notes(tmp_
     )
     assert res1["note"] == "Line 1\nLine 2 - cr.HP"
     assert spawned[-1]["env"]["FC_NOTE"] == "Line 1\\nLine 2 - cr.HP"
+    assert spawned[-1]["env"]["FC_TRAINING_SETTINGS"] == str((sel_dir / "takeover_training.cfg").resolve())
 
     # 2. Default Select mark note is NOT treated as a coaching note
     res2 = mgr.launch({"selection_id": "sel_default"})
@@ -257,3 +258,43 @@ def test_lua_takeover_and_bridge_structural_invariants() -> None:
     assert " // " not in code_only
     assert " << " not in code_only
     assert " >> " not in code_only
+
+
+def test_config_inheritance_syncs_ui_overlay_assets_for_private_bin(tmp_path: Path) -> None:
+    from fightcade_analysis.env_config import ensure_fbneo_config_inheritance
+
+    stock_dir = tmp_path / "Fightcade" / "emulator" / "fbneo"
+    (stock_dir / "config" / "games").mkdir(parents=True)
+    (stock_dir / "ui" / "shaders").mkdir(parents=True)
+    (stock_dir / "ui" / "flags").mkdir(parents=True)
+    (stock_dir / "config" / "fcadefbneo.ini").write_text("nVidSelect 4\nszAppRomPaths[0] ROMs\\\n", encoding="utf-8")
+    (stock_dir / "config" / "games" / "sfiii3nr1.ini").write_text("input P1\n", encoding="utf-8")
+    (stock_dir / "ggponet.dll").write_bytes(b"DLL")
+    (stock_dir / "ui" / "font.fnt").write_text("info face=\"Arial\"\n", encoding="utf-8")
+    (stock_dir / "ui" / "font_0.png").write_bytes(b"PNG_FONT")
+    (stock_dir / "ui" / "scanlines.png").write_bytes(b"PNG_SCAN")
+    (stock_dir / "ui" / "shaders" / "crt_standard.fx").write_text("// shader\n", encoding="utf-8")
+    (stock_dir / "ui" / "flags" / "us.png").write_bytes(b"FLAG")
+
+    private_bin = tmp_path / "FightcadeLab" / "bin"
+    private_bin.mkdir(parents=True)
+    fast_exe = private_bin / "fcadefbneo_fast.exe"
+    fast_exe.write_bytes(b"MZ")
+
+    res = ensure_fbneo_config_inheritance(fast_exe, stock_fbneo_dir=stock_dir, data_dir=tmp_path / "data")
+    assert res["same_dir"] is False
+    assert res["inherited_app_ini"] is True
+    assert res["inherited_game_ini"] is True
+    assert "ggponet.dll" in res["synced_dlls"]
+    assert "font.fnt" in res["synced_ui_files"]
+    assert "font_0.png" in res["synced_ui_files"]
+    assert "scanlines.png" in res["synced_ui_files"]
+    assert "shaders/crt_standard.fx" in res["synced_ui_files"]
+    assert not any(p.startswith("flags/") for p in res["synced_ui_files"])
+    assert (private_bin / "ui" / "font.fnt").is_file()
+    assert (private_bin / "ui" / "font_0.png").is_file()
+    assert (private_bin / "ui" / "scanlines.png").is_file()
+    assert (private_bin / "ui" / "shaders" / "crt_standard.fx").is_file()
+    assert not (private_bin / "ui" / "flags" / "us.png").exists()
+    assert (private_bin / "savestates").is_dir()
+    assert (private_bin / "fightcade").is_dir()

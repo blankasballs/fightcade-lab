@@ -513,6 +513,7 @@ def ensure_fbneo_config_inheritance(
         "inherited_game_ini": False,
         "same_dir": False,
         "synced_dlls": [],
+        "synced_ui_files": [],
     }
     if src_dir is None or not src_dir.is_dir():
         return result
@@ -573,6 +574,38 @@ def ensure_fbneo_config_inheritance(
                         pass
         except OSError:
             pass
+        # Sync Fightcade `ui/` overlay assets (`font.fnt`, `font_0.png`, `scanlines.png`, `inputs.png`,
+        # `shaders/*.fx`, etc.) required by DirectX9 / DirectX9 Alternate (`VidOverlayInit` / `CFont`).
+        src_ui = src_dir / "ui"
+        dst_ui = dst_dir / "ui"
+        if src_ui.is_dir():
+            try:
+                for ui_src in sorted(src_ui.rglob("*")):
+                    if not ui_src.is_file():
+                        continue
+                    rel = ui_src.relative_to(src_ui)
+                    # Skip country flag icons unless needed; keep fonts, sprites, and shaders (~217 KB)
+                    if rel.parts and rel.parts[0].lower() == "flags":
+                        continue
+                    ui_dst = dst_ui / rel
+                    need_ui = (not ui_dst.is_file()) or (
+                        ui_src.stat().st_size != ui_dst.stat().st_size
+                        or ui_src.stat().st_mtime > ui_dst.stat().st_mtime
+                    )
+                    if need_ui:
+                        try:
+                            ui_dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(ui_src, ui_dst)
+                            result["synced_ui_files"].append(rel.as_posix())
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        for sub_name in ("savestates", "fightcade"):
+            try:
+                (dst_dir / sub_name).mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
 
     return result
 
