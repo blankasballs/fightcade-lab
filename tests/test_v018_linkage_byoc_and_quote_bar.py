@@ -27,9 +27,9 @@ STYLES_CSS = WEB_DIR / "styles.css"
 
 
 def test_v018_version_alignment():
-    assert version.COMPANION_VERSION == "0.1.8"
+    assert version.parse_semver(version.COMPANION_VERSION) >= (0, 1, 8)
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.1.8"' in pyproject
+    assert f'version = "{version.COMPANION_VERSION}"' in pyproject
 
 
 def test_account_switch_isolation_token_rotation_and_cloud_revoke(tmp_path: Path):
