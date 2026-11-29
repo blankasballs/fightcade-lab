@@ -1775,24 +1775,26 @@ def bake_drill_savestate(
             f"No cached round savestate covering gf{start_gf} for {quark_id}. "
             "Process the replay first to populate data/replay_cache."
         )
-    round_fs, snap_gf, pq_path = rc
+    round_fs, snap_gf, source_path = rc
+    eff_start_gf = max(int(start_gf), int(snap_gf))
+    eff_end_gf = max(eff_start_gf + 1, int(end_gf))
 
-    # Always export exact takeover inputs covering [start_gf .. end_gf + tail_frames]
-    span = max(240, (int(end_gf) - int(start_gf)) + int(tail_frames) + 30)
+    # Always export exact takeover inputs covering [eff_start_gf .. eff_end_gf + tail_frames]
+    span = max(240, (eff_end_gf - eff_start_gf) + int(tail_frames) + 30)
     written_inp = export_takeover_inputs(
         quark_id,
-        int(start_gf),
+        eff_start_gf,
         out_inp,
         data_dir=data_root,
-        parquet_path=pq_path,
+        parquet_path=source_path,
         pre_frames=10,
         post_frames=span,
     )
     if written_inp is None:
-        raise RuntimeError(f"Could not export takeover inputs for {quark_id} @ gf{start_gf}")
+        raise RuntimeError(f"Could not export takeover inputs for {quark_id} @ gf{eff_start_gf}")
 
     # Fast-path: if drill starts right at the cached round start frame, direct file copy (<5ms!)
-    if abs(int(start_gf) - int(snap_gf)) <= 1:
+    if abs(eff_start_gf - int(snap_gf)) <= 1:
         shutil.copy2(round_fs, out_fs)
         return {
             "savestate": str(out_fs),
@@ -1802,7 +1804,7 @@ def bake_drill_savestate(
         }
 
     eff_exe, use_maxspeed = resolve_capture_fbneo_exe(fbneo_exe)
-    ensure_fbneo_config_inheritance(eff_exe)
+    ensure_fbneo_config_inheritance(eff_exe, data_dir=data_root)
     lua_path = capture_lua.resolve()
     fs_resolved = round_fs.resolve()
     flags = ["-w", "-headless"] if use_maxspeed else ["-w"]
@@ -1812,19 +1814,19 @@ def bake_drill_savestate(
     jobs_path = sel_dir / f"{tmp_tag}.tsv"
     off_inp = sel_dir / f"{tmp_tag}.inputs"
 
-    # Export offline replay inputs from round start through target start_gf + small margin
+    # Export offline replay inputs from round start through target eff_start_gf + small margin
     export_takeover_inputs(
         quark_id,
         int(snap_gf),
         off_inp,
         data_dir=data_root,
-        parquet_path=pq_path,
+        parquet_path=source_path,
         pre_frames=0,
-        post_frames=max(60, int(start_gf) - int(snap_gf) + 30),
+        post_frames=max(60, eff_start_gf - int(snap_gf) + 30),
     )
 
-    # Savestate-only job (`raw_out == ""`): capture_clip.lua stays in turbo, saves .fs at start_gf, exits immediately!
-    jobs_path.write_text(f"{int(start_gf)}\t0\t0\t0\t{out_fs}\t\t\n", encoding="utf-8")
+    # Savestate-only job (`raw_out == ""`): capture_clip.lua stays in turbo, saves .fs at eff_start_gf, exits immediately!
+    jobs_path.write_text(f"{eff_start_gf}\t0\t0\t0\t{out_fs}\t\t\n", encoding="utf-8")
 
     env = os.environ.copy()
     env["FC_JOBS_FILE"] = str(jobs_path)

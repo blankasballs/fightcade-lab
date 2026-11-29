@@ -51,6 +51,7 @@ def resolve_grouflon_dir(fbneo_exe: Path = DEFAULT_FBNEO_EXE) -> Path | None:
     return discover_grouflon_dir(fbneo_exe)
 
 _ROUND_FS_RE = re.compile(r"^r(\d+)_gf(\d+)\.fs$", re.IGNORECASE)
+_OVERLAY_JSON_RE = re.compile(r"^r(\d+)_overlay\.json$", re.IGNORECASE)
 
 
 def resolve_capture_fbneo_exe(fbneo_exe: Path = DEFAULT_FBNEO_EXE) -> tuple[Path, bool]:
@@ -89,16 +90,14 @@ def find_cached_round_savestate(
     *,
     data_dir: Path = DEFAULT_DATA_DIR,
 ) -> tuple[Path, int, Path] | None:
-    """Locate `(round_fs_path, round_start_gf, parquet_path)` for offline 19x clip rendering.
+    """Locate `(round_fs_path, round_start_gf, source_path)` for offline 19x clip/drill rendering.
 
-    Matches the exact `round_id` containing `target_frame` in Parquet so playback never crosses
-    a round/character-select transition.
+    Primary path matches the exact `round_id` containing `target_frame` in Parquet so playback
+    never crosses a round/character-select transition. Falls back to completed `rNN_overlay.json`
+    sidecars when `<quark_id>.parquet` has not been written yet (e.g. mid-stream `in_progress`).
     """
     rc_dir = data_dir / "replay_cache" / quark_id
     if not rc_dir.is_dir():
-        return None
-    pq = find_parquet_for_quark(quark_id, data_dir=data_dir)
-    if pq is None or not pq.exists():
         return None
 
     round_files: dict[int, tuple[int, Path]] = {}
@@ -111,25 +110,67 @@ def find_cached_round_savestate(
     if not round_files:
         return None
 
-    df = pd.read_parquet(pq, columns=["game_frame", "round_id"])
-    hit = df[df["game_frame"] == int(target_frame)]
-    if len(hit) == 0:
-        # Closest frame within 5 frames
-        diffs = (df["game_frame"].astype("int64") - int(target_frame)).abs()
-        min_idx = int(diffs.idxmin())
-        if int(diffs.iloc[min_idx]) > 15:
-            return None
-        rid = int(df["round_id"].iloc[min_idx])
-    else:
-        rid = int(hit["round_id"].iloc[0])
+    tf = int(target_frame)
+    pq = find_parquet_for_quark(quark_id, data_dir=data_dir)
+    if pq is not None and pq.exists():
+        try:
+            df = pd.read_parquet(pq, columns=["game_frame", "round_id"])
+            if len(df) > 0:
+                hit = df[df["game_frame"] == tf]
+                rid: int | None = None
+                if len(hit) == 0:
+                    diffs = (df["game_frame"].astype("int64") - tf).abs()
+                    min_idx = int(diffs.idxmin())
+                    if int(diffs.iloc[min_idx]) <= 15:
+                        rid = int(df["round_id"].iloc[min_idx])
+                else:
+                    rid = int(hit["round_id"].iloc[0])
 
-    entry = round_files.get(rid)
-    if entry is None:
-        return None
-    snap_gf, fs_path = entry
-    if snap_gf > int(target_frame):
-        return None
-    return fs_path, snap_gf, pq
+                if rid is not None:
+                    entry = round_files.get(rid)
+                    if entry is not None:
+                        snap_gf, fs_path = entry
+                        if snap_gf <= tf + 15:
+                            return fs_path, snap_gf, pq
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Fallback: match completed per-round `rNN_overlay.json` sidecars (available mid-stream before Parquet!)
+    replays_dir = data_dir / "replays" / quark_id
+    if replays_dir.is_dir():
+        margin_match: tuple[Path, int, Path] | None = None
+        for ov_path in sorted(replays_dir.glob("r*_overlay.json")):
+            m_ov = _OVERLAY_JSON_RE.match(ov_path.name)
+            if not m_ov:
+                continue
+            rid = int(m_ov.group(1))
+            entry = round_files.get(rid)
+            if entry is None:
+                continue
+            snap_gf, fs_path = entry
+            if snap_gf > tf + 15:
+                continue
+            try:
+                doc = json.loads(ov_path.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    continue
+                ov_start_gf = int(doc.get("start_gf", -1))
+                frames = doc.get("frames")
+                frame_count = int(doc.get("frame_count") or (len(frames) if isinstance(frames, list) else 0))
+                if ov_start_gf < 0 or frame_count <= 0:
+                    continue
+                ov_lo = min(snap_gf, ov_start_gf)
+                ov_hi = ov_start_gf + frame_count
+                if ov_lo <= tf < ov_hi:
+                    return fs_path, snap_gf, ov_path
+                if margin_match is None and (ov_lo - 15) <= tf <= (ov_hi + 15):
+                    margin_match = (fs_path, snap_gf, ov_path)
+            except Exception:  # noqa: BLE001
+                continue
+        if margin_match is not None:
+            return margin_match
+
+    return None
 
 DEFAULT_PRE_FRAMES: int = 210
 DEFAULT_POST_FRAMES: int = 150
@@ -341,6 +382,54 @@ def find_parquet_for_quark(quark_id: str, data_dir: Path = DEFAULT_DATA_DIR) -> 
     return None
 
 
+def _export_inputs_from_overlay_json(
+    ov_path: Path,
+    target_frame: int,
+    out_path: Path,
+    *,
+    pre_frames: int = 180,
+    post_frames: int = 240,
+) -> Path | None:
+    """Export `(game_frame, p1_mask, p2_mask)` CSV directly from a round `rNN_overlay.json` sidecar."""
+    if not ov_path.is_file():
+        return None
+    try:
+        doc = json.loads(ov_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(doc, dict):
+        return None
+    frames = doc.get("frames")
+    if not isinstance(frames, list) or not frames:
+        return None
+    try:
+        start_gf = int(doc.get("start_gf", -1))
+    except (TypeError, ValueError):
+        return None
+    if start_gf < 0:
+        return None
+
+    lo = max(0, int(target_frame) - int(pre_frames))
+    hi = int(target_frame) + int(post_frames)
+    lines = ["game_frame,p1_mask,p2_mask\n"]
+    written = 0
+    for idx, fr in enumerate(frames):
+        gf = start_gf + idx
+        if gf < lo:
+            continue
+        if gf > hi:
+            break
+        if isinstance(fr, (list, tuple)) and len(fr) >= 2:
+            lines.append(f"{gf},{int(fr[0])},{int(fr[1])}\n")
+            written += 1
+    if written == 0:
+        return None
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("".join(lines), encoding="utf-8")
+    return out_path
+
+
 def export_takeover_inputs(
     quark_id: str,
     target_frame: int,
@@ -352,27 +441,51 @@ def export_takeover_inputs(
     post_frames: int = 240,
 ) -> Path | None:
     """Export deterministic `(game_frame, p1_input_mask, p2_input_mask)` CSV for instant savestate Replay Takeover."""
-    pq = parquet_path or find_parquet_for_quark(quark_id, data_dir=data_dir)
-    if pq is None or not pq.exists():
-        return None
+    if parquet_path is not None and parquet_path.suffix.lower() == ".json":
+        return _export_inputs_from_overlay_json(
+            parquet_path,
+            target_frame,
+            out_path,
+            pre_frames=pre_frames,
+            post_frames=post_frames,
+        )
 
-    df = pd.read_parquet(pq, columns=["game_frame", "p1_input_mask", "p2_input_mask"])
     lo = max(0, int(target_frame) - int(pre_frames))
     hi = int(target_frame) + int(post_frames)
-    sub = df[(df["game_frame"] >= lo) & (df["game_frame"] <= hi)].drop_duplicates(subset=["game_frame"]).sort_values("game_frame")
-    if len(sub) == 0:
-        return None
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["game_frame,p1_mask,p2_mask\n"]
-    for gf, m1, m2 in zip(
-        sub["game_frame"].to_numpy(),
-        sub["p1_input_mask"].to_numpy(),
-        sub["p2_input_mask"].to_numpy(),
-    ):
-        lines.append(f"{int(gf)},{int(m1)},{int(m2)}\n")
-    out_path.write_text("".join(lines), encoding="utf-8")
-    return out_path
+    pq = parquet_path or find_parquet_for_quark(quark_id, data_dir=data_dir)
+    if pq is not None and pq.exists():
+        df = pd.read_parquet(pq, columns=["game_frame", "p1_input_mask", "p2_input_mask"])
+        sub = df[(df["game_frame"] >= lo) & (df["game_frame"] <= hi)].drop_duplicates(subset=["game_frame"]).sort_values("game_frame")
+        if len(sub) > 0:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            lines = ["game_frame,p1_mask,p2_mask\n"]
+            for gf, m1, m2 in zip(
+                sub["game_frame"].to_numpy(),
+                sub["p1_input_mask"].to_numpy(),
+                sub["p2_input_mask"].to_numpy(),
+            ):
+                lines.append(f"{int(gf)},{int(m1)},{int(m2)}\n")
+            out_path.write_text("".join(lines), encoding="utf-8")
+            return out_path
+
+    # Fallback: scan completed per-round `rNN_overlay.json` sidecars covering [lo, hi]
+    replays_dir = data_dir / "replays" / quark_id
+    if replays_dir.is_dir():
+        for ov_path in sorted(replays_dir.glob("r*_overlay.json")):
+            if not _OVERLAY_JSON_RE.match(ov_path.name):
+                continue
+            exported = _export_inputs_from_overlay_json(
+                ov_path,
+                target_frame,
+                out_path,
+                pre_frames=pre_frames,
+                post_frames=post_frames,
+            )
+            if exported is not None:
+                return exported
+
+    return None
 
 
 def lookup_cached_stream_target(quark_id: str, data_dir: Path = DEFAULT_DATA_DIR) -> str | None:
