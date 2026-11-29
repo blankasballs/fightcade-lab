@@ -100,7 +100,8 @@ def test_notes_search_card_cleanup_and_ui_copy_scrub():
     assert "Tap `Select` during live matches" not in readme
     assert "During live Fightcade matches" not in readme
     assert "During Replay Takeover" in readme
-    assert "**`Select` (`Coin`)** or **`Alt+1`** — Instant 1-frame retry" in readme
+    assert "**`Select` (`Coin`)** or **`Alt+1`**: Instant 1-frame retry" in readme
+    assert "—" not in readme
 
 
 def test_notes_collapsed_multi_select_tag_filter_and_summary_visibility():
