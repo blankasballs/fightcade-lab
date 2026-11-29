@@ -1130,7 +1130,10 @@ window.addEventListener("focus", () => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
+  if (document.hidden) {
+    if (typeof stopRemoteJobPolling === "function") stopRemoteJobPolling();
+    return;
+  }
   if (isHostedMode() && state.auth && state.auth.authenticated) {
     probeLocalCompanion().catch(() => {});
   }
@@ -1143,6 +1146,8 @@ document.addEventListener("visibilitychange", () => {
       checkForNewTakeoverResponses(false);
       triggerCloudMetadataPull(false);
     }
+  } else if (state.auth && state.auth.authenticated && typeof resumeRemoteJobPollingIfNeeded === "function") {
+    resumeRemoteJobPollingIfNeeded();
   }
 });
 
@@ -1154,7 +1159,12 @@ async function initApp() {
   const userInp = document.getElementById("usernameInput");
   if (userInp) {
     userInp.value = state.username;
-    userInp.addEventListener("keydown", e => { if (e.key === "Enter") loadMatches(); });
+    userInp.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        const localWb = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+        if (localWb) loadMatches();
+      }
+    });
   }
   await loadCapabilities();
   await loadAuthState();

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import os
 import platform
 import re
 import threading
@@ -480,6 +481,8 @@ def send_diagnostic_report(
       and defaults to non-blocking background thread delivery (never raising on network errors).
     - When `manual=True`: always sends synchronously on explicit user click so the UI receives `report_id`.
     """
+    if os.environ.get("FC_DISABLE_DIAGNOSTICS") == "1":
+        return {"ok": False, "skipped": True, "reason": "disabled_by_env"}
     data_root = data_dir.resolve()
     if not manual and not is_diagnostics_enabled(data_root):
         return {"ok": False, "skipped": True, "reason": "diagnostics_disabled"}

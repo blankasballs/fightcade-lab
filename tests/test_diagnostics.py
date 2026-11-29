@@ -113,7 +113,8 @@ Loaded path: C:\Users\CleanLaptopUser\Documents\Fightcade\ROMs\sfiii3nr1.zip
     assert "ROMs" not in serialized
 
 
-def test_diagnostics_opt_out_manual_override_and_dedup(tmp_path: Path) -> None:
+def test_diagnostics_opt_out_manual_override_and_dedup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FC_DISABLE_DIAGNOSTICS", raising=False)
     assert is_diagnostics_enabled(tmp_path) is True
 
     calls: list[dict[str, Any]] = []

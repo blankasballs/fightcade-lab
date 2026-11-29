@@ -1772,6 +1772,12 @@ def trigger_background_byoc_sync(
             except Exception:  # noqa: BLE001
                 pass
             pull_cloud_notes_to_local(data_dir, session=session)
+            try:
+                from fightcade_analysis.remote_jobs import push_catalog_snapshot_to_cloud
+
+                push_catalog_snapshot_to_cloud(data_dir=data_dir, session=session)
+            except Exception:  # noqa: BLE001
+                pass
             _set_sync_runtime(last_error=None, last_sync_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         except Exception as exc:  # noqa: BLE001
             _set_sync_runtime(last_error=str(exc))

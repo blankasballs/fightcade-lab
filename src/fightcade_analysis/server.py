@@ -97,6 +97,10 @@ from fightcade_analysis.playlists import (
     mutate_playlist_items,
     update_playlist,
 )
+from fightcade_analysis.remote_jobs import (
+    RemoteJobPoller,
+    trigger_background_catalog_push,
+)
 from fightcade_analysis.round_renderer import (
     ensure_manifest_matches,
     generate_replay_overlays,
@@ -1960,6 +1964,7 @@ def make_handler(
                 except Exception as exc:  # noqa: BLE001
                     self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": f"Fightcade refresh failed: {exc}"})
                     return
+                trigger_background_catalog_push(uname, data_dir=data_root)
                 self._send_json(HTTPStatus.OK, res)
                 return
 
@@ -2532,6 +2537,13 @@ def create_server(
         meta_poller = MetadataSyncPoller(data_dir=data_dir, is_live_match_fn=watcher.is_in_match)
         meta_poller.start()
         owned_workers.append(meta_poller)
+        remote_poller = RemoteJobPoller(
+            data_dir=data_dir,
+            proc_queue=proc_queue,
+            is_live_match_fn=watcher.is_in_match,
+        )
+        remote_poller.start()
+        owned_workers.append(remote_poller)
 
     class _SyncTimerStopper:
         def stop(self) -> None:

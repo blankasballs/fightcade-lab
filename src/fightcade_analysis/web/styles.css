@@ -3270,3 +3270,64 @@ html[data-theme="light"] .match-set-note {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* REMOTE LOOKUP & PC PRESENCE BADGE */
+.pc-presence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  margin-right: 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+  border: 1px solid var(--border);
+}
+.pc-presence-badge.online {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: var(--emerald-fg, #34d399);
+}
+.pc-presence-badge.offline {
+  background: var(--surface-inset);
+  border-color: var(--border);
+  color: var(--muted);
+}
+.remote-refresh-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.08);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+.remote-handles-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.remote-handle-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-sub);
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.remote-handle-chip.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}

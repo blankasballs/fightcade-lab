@@ -136,6 +136,15 @@ const state = {
   counts: {},
   lastRefreshed: null,
 
+  // Remote Replay Lookup & PC Processing (Hosted/Mobile BYOC + Linked Companion)
+  remoteCatalog: null,
+  remoteJobs: [],
+  remoteCompanionOnline: false,
+  remoteCompanionLastSeen: null,
+  remoteDefaultUsername: "",
+  remoteLookupUsername: "",
+  remotePollTimer: null,
+
   // Replay Studio
   activeManifest: null,
   activeMatchId: 1,
@@ -1475,6 +1484,16 @@ function resetSessionState() {
   state.graduatedGoals = [];
   state.matches = [];
   state.counts = {};
+  if (state.remotePollTimer) {
+    try { clearInterval(state.remotePollTimer); } catch (_) {}
+    state.remotePollTimer = null;
+  }
+  state.remoteCatalog = null;
+  state.remoteJobs = [];
+  state.remoteCompanionOnline = false;
+  state.remoteCompanionLastSeen = null;
+  state.remoteDefaultUsername = "";
+  state.remoteLookupUsername = "";
   if (state.activeView === "studio" && typeof navigateTo === "function") {
     navigateTo("home");
   }
