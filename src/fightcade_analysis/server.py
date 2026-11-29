@@ -41,9 +41,11 @@ from fightcade_analysis.annotations import (
     upsert_set_note,
 )
 from fightcade_analysis.cloud_sync import (
+    MetadataSyncPoller,
     cancel_pending_metadata_sync,
     record_local_tombstone,
     schedule_metadata_sync,
+    trigger_ondemand_metadata_sync,
 )
 from fightcade_analysis.clip_renderer import (
     DEFAULT_DATA_DIR,
@@ -115,6 +117,7 @@ from fightcade_analysis.byoc_r2 import (
     ByocError,
     ByocNotConnectedError,
     connect_byoc,
+    delete_response_from_byoc,
     disconnect_byoc,
     get_byoc_status,
     trigger_background_byoc_sync,
@@ -214,6 +217,7 @@ _CROSS_ORIGIN_POST_EXACT = frozenset(
         "/api/share/revoke",
         "/api/byoc/connect",
         "/api/byoc/sync",
+        "/api/cloud/sync",
     }
 )
 _CROSS_ORIGIN_PATCH_EXACT = frozenset({"/api/settings", "/api/byoc/settings"})
@@ -1350,6 +1354,7 @@ def make_handler(
                 "/api/onboarding",
                 "/api/byoc/connect",
                 "/api/byoc/sync",
+                "/api/cloud/sync",
             }
             if req_path not in allowed_post and not m_ov and not m_pl_items and not m_pl_drills:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown API endpoint"}, close_conn=True)
@@ -1457,6 +1462,12 @@ def make_handler(
                     self._send_json(HTTPStatus.OK, {"ok": True, "install": res, "onboarding": get_onboarding_status(data_root)})
                     return
                 self._send_json(HTTPStatus.OK, update_onboarding_state(payload, data_root))
+                return
+
+            if req_path == "/api/cloud/sync":
+                force = bool(payload.get("force", False))
+                res = trigger_ondemand_metadata_sync(data_root, force=force)
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if req_path == "/api/byoc/connect":
@@ -2250,6 +2261,17 @@ def make_handler(
             if not removed:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Annotation '{ann_id}' not found"})
                 return
+            if existing_ann and (
+                existing_ann.get("byoc_response_clip_key") or existing_ann.get("byoc_response_overlay_key")
+            ):
+                try:
+                    delete_response_from_byoc(
+                        existing_ann.get("byoc_response_clip_key"),
+                        existing_ann.get("byoc_response_overlay_key"),
+                        data_dir=data_root,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             record_local_tombstone(
                 "moment",
                 ann_id,
@@ -2384,6 +2406,10 @@ def create_server(
         owned_workers.append(watcher)
     if watch_matches and get_cloud_token(data_dir):
         schedule_metadata_sync(data_dir, delay_s=1.0)
+    if watch_matches:
+        meta_poller = MetadataSyncPoller(data_dir=data_dir, is_live_match_fn=watcher.is_in_match)
+        meta_poller.start()
+        owned_workers.append(meta_poller)
 
     class _SyncTimerStopper:
         def stop(self) -> None:

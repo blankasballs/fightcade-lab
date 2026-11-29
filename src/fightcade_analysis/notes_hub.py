@@ -413,6 +413,8 @@ def list_collated_notes(
                 "shared_caption": str(ann.get("shared_caption") or ""),
                 "include_note_on_share": bool(ann.get("include_note_on_share", False)),
                 "hide_player_names": bool(ann.get("hide_player_names", False)),
+                "coaching_replies": list(ann.get("coaching_replies") or []),
+                "reply_count": len(ann.get("coaching_replies") or []),
                 "created_at": _format_iso_from_any(ann.get("created_at"), ctx["date_str"]),
                 "updated_at": _format_iso_from_any(ann.get("updated_at"), ctx["date_str"]),
                 "sort_ts": _sort_key_ts(ann.get("created_at"), ann.get("updated_at"), ctx["date"]),

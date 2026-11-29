@@ -3031,7 +3031,7 @@ function _renderStudioResponseCardHtml(resp, mf, curR, isNested = false) {
   const orphanPill = (!isNested && resp.parent_moment_id)
     ? `<span class="pill cached" data-tip="Linked to parent moment ${esc(resp.parent_moment_id)}">↳ Response</span>` : "";
   const sharedPill = (resp.cloud_visibility === "unlisted" && resp.cloud_share_url)
-    ? `<span class="pill shared-pill" data-tip="Active unlisted share link — click to copy or manage" onclick="shareStudioMoment(${escJsAttr(resp.id)}, 'takeover_response')">🔗 Shared</span>` : "";
+    ? `<span class="pill shared-pill" data-tip="Active unlisted share link · click to copy or manage" onclick="shareStudioMoment(${escJsAttr(resp.id)}, 'takeover_response')">🔗 Shared</span>` : "";
   const tagPills = (!isEditing ? getDisplayTagsForItem(resp) : []).map(t => `<span class="pill note">${esc(t)}</span>`).join("");
   const previewHtml = _renderResponseCardPreviewHtml(resp);
   const openViewerBtn = resp.response_clip_url
@@ -3146,7 +3146,7 @@ function renderNotesList() {
         const displayTags = getDisplayTagsForItem(a);
         const tagPills = (!isEditing ? displayTags : []).map(t => `<span class="pill note">${esc(t)}</span>`).join("");
         const sharedPill = (a.cloud_visibility === "unlisted" && a.cloud_share_url)
-          ? `<span class="pill shared-pill" data-tip="Active unlisted share link — click to copy or manage" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'select_mark')">🔗 Shared</span>`
+          ? `<span class="pill shared-pill" data-tip="Active unlisted share link · click to copy or manage" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'select_mark')">🔗 Shared</span>`
           : "";
         const openViewerBtn = (aRound && aRound.video_url)
           ? `<button class="sm primary" data-tip="Open moment viewer with overlays &amp; note" onclick="openMomentViewer(${escJsAttr(a.id)}, 'select_mark')">Open</button>`
@@ -3192,7 +3192,11 @@ function renderNotesList() {
       const displayTags = getDisplayTagsForItem(a);
       const tagPills = (!isEditing ? displayTags : []).map(t => `<span class="pill note">${esc(t)}</span>`).join("");
       const sharedPill = (a.cloud_visibility === "unlisted" && a.cloud_share_url)
-        ? `<span class="pill shared-pill" data-tip="Active unlisted share link — click to copy or manage" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'annotation')">🔗 Shared</span>`
+        ? `<span class="pill shared-pill" data-tip="Active unlisted share link · click to copy or manage" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'annotation')">🔗 Shared</span>`
+        : "";
+      const replyBadge = typeof renderCoachingReplyBadgeHtml === "function" ? renderCoachingReplyBadgeHtml(a) : "";
+      const coachingThreadHtml = typeof renderCoachingRepliesThreadHtml === "function"
+        ? renderCoachingRepliesThreadHtml(a, { surface: "studio", roundId: a.round_id, startGf: a.start_gf, endGf: a.end_gf })
         : "";
       const openViewerBtn = (aRound && aRound.video_url)
         ? `<button class="sm primary" data-tip="Open moment viewer with overlays &amp; note" onclick="openMomentViewer(${escJsAttr(a.id)}, 'annotation')">Open</button>`
@@ -3223,12 +3227,14 @@ function renderNotesList() {
               ${originPill}
               <span class="note-ts mono" data-tip="${esc(tsInfo.tip)}" onclick="jumpToMoment(${a.round_id},${a.start_gf || 0},${a.end_gf || 0},${a.anchor_gf || 0},false)">${esc(tsInfo.text)}</span>
               ${sharedPill}
+              ${replyBadge}
             </div>
           </div>
           ${tagPills ? `<div class="row" style="margin-top:5px; gap:4px;">${tagPills}</div>` : ""}
           ${previewHtml}
           ${bodyAndActionsHtml}
           ${pickerHtml}
+          ${coachingThreadHtml}
           ${threadHtml}
         </div>
       `;

@@ -264,13 +264,17 @@ function navigateTo(view, updateHash = true) {
 
   if (view === "home") {
     loadHomeWorkbench();
+    triggerCloudMetadataPull(false);
   } else if (view === "matches") {
     loadMatches();
   } else if (view === "notes") {
     setNotesSubView("notebook", false);
     loadHubNotes(true);
+    triggerCloudMetadataPull(false);
   } else if (view === "insights") {
     loadInsights();
+  } else if (view === "studio") {
+    triggerCloudMetadataPull(false);
   }
 }
 
@@ -519,9 +523,26 @@ function handleHashChange() {
 
 // ---------- LIVE JOB & WATCHER POLLING ----------
 let _hadActiveJobs = false;
+let _lastWatcherPhase = null;
+let _lastWatcherScanAt = null;
+let _lastCompletedJobSig = null;
 const _notifiedPlayableJobs = new Set();
 const _lastJobPlayableCount = {};
 let _activePlayableJobQid = null;
+
+function _computeCompletedJobsSig(jobsList) {
+  return (jobsList || [])
+    .filter(j => j && j.state === "done")
+    .map(j => `${j.id || j.quark_id || ""}:${j.finished_at || j.updated_at || ""}`)
+    .sort()
+    .join("|");
+}
+
+function _refreshActiveViewAfterProcessing() {
+  if (state.activeView === "home") loadHomeWorkbench();
+  else if (state.activeView === "matches") loadMatches();
+  else if (state.activeView === "insights") loadInsights();
+}
 
 function watchActiveStreamingJob() {
   if (!_activePlayableJobQid) return;
@@ -534,10 +555,30 @@ async function pollJobs() {
   if (!localWorkbench) return;
   try {
     const data = await api("/api/jobs");
+    const prevWatcherPhase = _lastWatcherPhase;
+    const prevWatcherScanAt = _lastWatcherScanAt;
+    const prevCompletedSig = _lastCompletedJobSig;
+
     state.watcher = data.watcher || state.watcher;
     state.jobs = data.jobs || [];
     updateStatusPillUi();
     renderStatusPopover();
+
+    const wPhase = String((state.watcher && state.watcher.phase) || "idle");
+    const wScanAt = (state.watcher && state.watcher.last_scan_at) ? String(state.watcher.last_scan_at) : null;
+    const completedSig = _computeCompletedJobsSig(state.jobs);
+    _lastWatcherPhase = wPhase;
+    _lastWatcherScanAt = wScanAt;
+    _lastCompletedJobSig = completedSig;
+
+    const watcherWasBusy = prevWatcherPhase === "scanning" || prevWatcherPhase === "waiting_replay";
+    const watcherIsBusy = wPhase === "scanning" || wPhase === "waiting_replay";
+    const watcherCompleted = Boolean(
+      (watcherWasBusy && !watcherIsBusy) ||
+      (prevWatcherScanAt !== null && wScanAt && wScanAt !== prevWatcherScanAt) ||
+      (prevWatcherPhase !== null && prevWatcherScanAt === null && wScanAt)
+    );
+    const doneJobCompleted = Boolean(prevCompletedSig !== null && completedSig !== prevCompletedSig);
 
     const active = state.jobs.filter(j => ["queued", "running", "paused"].includes(j.state));
     const activeQids = new Set(active.map(j => j.quark_id));
@@ -610,11 +651,14 @@ async function pollJobs() {
       _activePlayableJobQid = null;
       if (watchBtn) watchBtn.classList.add("hidden");
       banner.classList.remove("show");
-      if (_hadActiveJobs) {
-        _hadActiveJobs = false;
-        if (state.activeView === "home") loadHomeWorkbench();
-        else if (state.activeView === "matches") loadMatches();
-        else if (state.activeView === "insights") loadInsights();
+      const shouldRefresh = _hadActiveJobs || watcherCompleted || doneJobCompleted;
+      if (_hadActiveJobs) _hadActiveJobs = false;
+      if (shouldRefresh) {
+        _refreshActiveViewAfterProcessing();
+      }
+      if (watcherIsBusy) {
+        clearTimeout(state.pollTimer);
+        state.pollTimer = setTimeout(pollJobs, 2500);
       }
     }
   } catch (_) {}
@@ -996,10 +1040,41 @@ function initDesktopTooltips() {
   window.addEventListener("resize", hideTip, { passive: true });
 }
 
-// ---------- AUTO-REFRESH ON TAB FOCUS FOR NEW TAKEOVER RESPONSES ----------
+// ---------- AUTO-REFRESH ON TAB FOCUS FOR NEW TAKEOVER RESPONSES & CLOUD SYNC ----------
 let _lastKnownResponseAt = null;
 let _responseStatusInitialized = false;
 let _checkingResponseStatus = false;
+let _cloudSyncInFlight = false;
+
+async function triggerCloudMetadataPull(force = false) {
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  if (!localWorkbench || _cloudSyncInFlight) return null;
+  if (!(state.capabilities && state.capabilities.has_cloud_token)) return null;
+  _cloudSyncInFlight = true;
+  try {
+    const res = await api("/api/cloud/sync", {
+      method: "POST",
+      body: JSON.stringify({ force: Boolean(force) }),
+    });
+    if (res && res.changed) {
+      if (state.activeView === "home" && typeof loadHomeWorkbench === "function") {
+        loadHomeWorkbench();
+      } else if (state.activeView === "notes" && typeof loadHubNotes === "function") {
+        loadHubNotes(true);
+      } else if (state.activeView === "studio" && typeof refreshAnnotationsQuiet === "function") {
+        refreshAnnotationsQuiet();
+      }
+      if (typeof loadPlaylists === "function") {
+        loadPlaylists(false);
+      }
+    }
+    return res;
+  } catch (_) {
+    return null;
+  } finally {
+    _cloudSyncInFlight = false;
+  }
+}
 
 async function checkForNewTakeoverResponses(silentInit = false) {
   const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
@@ -1047,6 +1122,7 @@ window.addEventListener("focus", () => {
     }
     if (state.activeView === "studio" || state.activeView === "notes" || state.activeView === "home") {
       checkForNewTakeoverResponses(false);
+      triggerCloudMetadataPull(false);
     }
   }
 });
@@ -1062,6 +1138,7 @@ document.addEventListener("visibilitychange", () => {
     }
     if (state.activeView === "studio" || state.activeView === "notes" || state.activeView === "home") {
       checkForNewTakeoverResponses(false);
+      triggerCloudMetadataPull(false);
     }
   }
 });

@@ -293,6 +293,7 @@ const _WORKBENCH_API_PREFIXES = [
   "/api/takeover",
   "/api/share/",
   "/api/byoc/",
+  "/api/cloud/sync",
   "/api/status",
   "/api/capabilities",
   "/api/settings",
@@ -2186,12 +2187,137 @@ function closeTermsModal({ fromPopstate = false, consumeSentinel = false } = {})
 
 function closeShareBundleModal({ fromPopstate = false, consumeSentinel = false } = {}) {
   const modal = document.getElementById("shareBundleModal");
+  const body = document.getElementById("shareBundleBody");
   const wasOpen = Boolean(state.shareModal || (modal && !modal.classList.contains("hidden")));
   state.shareModal = null;
+  if (body) body.innerHTML = "";
   if (modal) modal.classList.add("hidden");
   if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
     popModalHistory("share");
   }
+}
+
+function _buildLocalMp4Filename(item, { hideNames = false, isResp = false, roundId = 0, startGf = 0 } = {}) {
+  const it = item || {};
+  const mf = (typeof state !== "undefined" && state.activeManifest && state.activeManifest.quark_id === it.quark_id)
+    ? state.activeManifest
+    : null;
+  const enriched = mf
+    ? {
+        ...it,
+        self_player_name: it.self_player_name || mf.self_player_name || (mf.self && mf.self.name) || "",
+        opp_player_name: it.opp_player_name || mf.opp_player_name || (mf.opp && mf.opp.name) || "",
+        self_char_name: it.self_char_name || mf.self_char_name || (mf.self && mf.self.char_name) || "",
+        opp_char_name: it.opp_char_name || mf.opp_char_name || (mf.opp && mf.opp.char_name) || "",
+        date_str: it.date_str || mf.date_str || "",
+      }
+    : it;
+  const parts = _resolveMatchLabelParts(enriched, { defaultSelfName: state.username, showRank: false });
+  const selfChar = parts.selfChars.join("/");
+  const oppChar = parts.oppChars.join("/");
+  const useNames = !hideNames && Boolean(parts.selfName || parts.oppName);
+  let matchup = "";
+  if (useNames) {
+    const left = parts.selfName ? `${parts.selfName}${selfChar ? ` (${selfChar})` : ""}` : (selfChar || "P1");
+    const right = parts.oppName ? `${parts.oppName}${oppChar ? ` (${oppChar})` : ""}` : (oppChar || "P2");
+    matchup = `${left} vs ${right}`;
+  } else if (selfChar || oppChar) {
+    matchup = `${selfChar || "P1"} vs ${oppChar || "P2"}`;
+  } else {
+    matchup = "3rd Strike";
+  }
+
+  let dateStr = String(enriched.date_str || "").trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const rawTs = enriched.played_at || enriched.date || enriched.created_at || "";
+    if (typeof rawTs === "number" && rawTs > 0) {
+      const ms = rawTs > 10_000_000_000 ? rawTs : rawTs * 1000;
+      const d = new Date(ms);
+      if (!Number.isNaN(d.getTime())) dateStr = d.toISOString().slice(0, 10);
+    } else if (typeof rawTs === "string" && /^\d{4}-\d{2}-\d{2}/.test(rawTs)) {
+      dateStr = rawTs.slice(0, 10);
+    } else {
+      dateStr = "";
+    }
+  }
+
+  const effRound = Number(roundId || enriched.round_id || 0);
+  const roundPart = effRound > 0
+    ? (isResp ? `R${effRound} Labbed` : `R${effRound}`)
+    : (isResp ? "Labbed" : "");
+
+  const idSeed = String(enriched.id || enriched.item_id || enriched.quark_id || startGf || "clip")
+    .replace(/[^A-Za-z0-9]/g, "");
+  const tail = (idSeed.slice(-4) || "clip").toLowerCase();
+
+  const segments = [matchup, dateStr, roundPart, tail].filter(Boolean);
+  let base = segments.join(" - ");
+  base = base
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/[\s.]+$/g, "")
+    .trim();
+  if (base.length > 110) {
+    base = base.slice(0, 110).replace(/[\s.-]+$/g, "").trim();
+  }
+  return `${base || "fightcade_lab_clip"}.mp4`;
+}
+
+function renderCoachingReplyBadgeHtml(item) {
+  const replies = item && Array.isArray(item.coaching_replies) ? item.coaching_replies : [];
+  if (!replies.length) return "";
+  return `<span class="pill reply-count-pill" data-tip="${replies.length} coaching repl${replies.length === 1 ? "y" : "ies"}">💬 ${replies.length}</span>`;
+}
+
+function renderCoachingRepliesThreadHtml(item, opts = {}) {
+  const replies = item && Array.isArray(item.coaching_replies) ? item.coaching_replies : [];
+  if (!replies.length) return "";
+  const surface = opts.surface || "studio";
+  const roundId = Number(opts.roundId ?? item.round_id ?? 1);
+  const startGf = Number(opts.startGf ?? item.start_gf ?? 0);
+  const endGf = Number(opts.endGf ?? item.end_gf ?? 0);
+  const noteId = String(opts.noteId ?? item.id ?? "");
+  const shareUrl = String(
+    item.cloud_share_url ||
+    item.share_url ||
+    (item.cloud_share_token ? `/m/${item.cloud_share_token}` : (item.share_token ? `/m/${item.share_token}` : ""))
+  ).trim();
+  const threadLinkHtml = shareUrl
+    ? `<a class="coaching-thread-link" href="${esc(safeHref(shareUrl))}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Open thread ↗</a>`
+    : "";
+
+  const rowsHtml = replies.map(rep => {
+    const author = String(rep.author_name || "Coach").trim() || "Coach";
+    const body = String(rep.body || "").trim();
+    const gf = rep.game_frame != null && rep.game_frame !== "" ? Number(rep.game_frame) : null;
+    let pinHtml = "";
+    if (gf != null && Number.isFinite(gf)) {
+      const rel = formatRelativeClipTime(gf, startGf);
+      const clickJs = surface === "notes"
+        ? `event.stopPropagation(); openMatchFromNoteAtFrame(${escJsAttr(noteId)}, ${gf})`
+        : `event.stopPropagation(); jumpToMoment(${roundId}, ${startGf}, ${endGf}, ${gf}, false)`;
+      pinHtml = `<button type="button" class="coaching-reply-frame-chip mono" data-tip="Jump to pinned frame (gf${gf})" onclick="${clickJs}">@ +${esc(rel)}</button>`;
+    }
+    return `
+      <div class="coaching-reply-item">
+        <div class="coaching-reply-head">
+          <strong class="coaching-reply-author">${esc(author)}</strong>
+          ${pinHtml}
+        </div>
+        <div class="coaching-reply-body">${esc(body)}</div>
+      </div>
+    `;
+  }).join("");
+
+  return `
+    <div class="coaching-replies-thread">
+      <div class="coaching-replies-head">
+        <span>💬 Coaching Replies (${replies.length})</span>
+        ${threadLinkHtml}
+      </div>
+      ${rowsHtml}
+    </div>
+  `;
 }
 
 function _formatShareModalSubtitle(it) {
@@ -2341,7 +2467,7 @@ function renderShareModal() {
 
   const controlsHtml = `
     <label class="field-lbl">Caption / Question
-      <input id="shareCaptionInput" class="input" value="${esc(sm.caption || "")}" placeholder="Add a question or caption for viewers (optional)" oninput="if(state.shareModal) state.shareModal.caption = this.value" ${busy ? "disabled" : ""} />
+      <input id="shareCaptionInput" class="input" autocomplete="off" value="${esc(sm.caption || "")}" placeholder="Add a question or caption for viewers (optional)" oninput="if(state.shareModal) state.shareModal.caption = this.value" ${busy ? "disabled" : ""} />
     </label>
     <div class="share-check-list">
       <label class="share-check">
@@ -2428,11 +2554,12 @@ function shareMomentBundle(itemPayload) {
     is_response_clip: isResp,
     id: itemPayload.id || itemPayload.item_id || "",
   };
+  const hasActiveShare = Boolean(copy.cloud_visibility === "unlisted" && copy.cloud_share_url);
   state.shareModal = {
     item: copy,
-    caption: String(copy.shared_caption || ""),
-    includeNote: Boolean(copy.include_note_on_share),
-    hideNames: Boolean(copy.hide_player_names),
+    caption: hasActiveShare ? String(copy.shared_caption || "") : "",
+    includeNote: hasActiveShare ? Boolean(copy.include_note_on_share) : false,
+    hideNames: hasActiveShare ? Boolean(copy.hide_player_names) : false,
     busy: false,
     busyAction: "",
     downloading: false,
@@ -2715,11 +2842,17 @@ async function revokeActiveShareLink() {
       cloud_share_token: null,
       cloud_share_url: null,
       cloud_visibility: "private",
+      shared_caption: "",
+      include_note_on_share: false,
+      hide_player_names: false,
     };
     const mid = res.local_moment_id || it.id || it.item_id || "";
     if (state.shareModal && state.shareModal.item) Object.assign(state.shareModal.item, patch);
     if (mid) _propagateCloudShareAcrossState(mid, patch);
     if (state.shareModal) {
+      state.shareModal.caption = "";
+      state.shareModal.includeNote = false;
+      state.shareModal.hideNames = false;
       state.shareModal.busy = false;
       state.shareModal.busyAction = "";
       renderShareModal();
@@ -2744,12 +2877,20 @@ async function revokeActiveShareLink() {
 async function downloadShareMomentMp4() {
   const sm = state.shareModal;
   if (!sm || sm.downloading) return null;
+  _syncShareModalInputsToState();
   const it = sm.item || {};
+  const hideNames = Boolean(sm.hideNames);
   const isResp = Boolean(it.is_response_clip || it.source === "takeover_response" || it.response_clip_url);
   const respClipUrl = it.response_clip_url || (isResp ? it.video_url : "") || "";
   if (isResp && respClipUrl) {
     try {
-      await _triggerDirectDownload(respClipUrl, `${it.id || "response"}_clip.mp4`);
+      const respFname = _buildLocalMp4Filename(it, {
+        hideNames,
+        isResp: true,
+        roundId: Number(it.round_id || 0),
+        startGf: Number(it.start_gf || 0),
+      });
+      await _triggerDirectDownload(respClipUrl, respFname);
       toast("Downloading MP4...");
       return { ok: true, clip_url: respClipUrl };
     } catch (err) {
@@ -2789,7 +2930,8 @@ async function downloadShareMomentMp4() {
     });
     const clipUrl = res && res.artifacts && res.artifacts.clip && res.artifacts.clip.url;
     if (clipUrl) {
-      await _triggerDirectDownload(clipUrl, `${qid}_r${roundId}_gf${startGf}.mp4`);
+      const mp4Name = _buildLocalMp4Filename(it, { hideNames, isResp: false, roundId, startGf });
+      await _triggerDirectDownload(clipUrl, mp4Name);
       toast("MP4 ready. Downloading...");
     } else {
       toast("Local MP4 export completed.");

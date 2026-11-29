@@ -396,7 +396,11 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
   const respOrphanPill = (isResp && !isNested && n.parent_moment_id)
     ? `<span class="pill cached" data-tip="Linked to parent moment ${esc(n.parent_moment_id)}">↳ Response</span>` : "";
   const sharedPill = (n.cloud_visibility === "unlisted" && n.cloud_share_url)
-    ? `<span class="pill shared-pill" data-tip="Active unlisted share link — click to copy or manage" onclick="event.stopPropagation(); shareHubNote(${escJsAttr(n.id)})">🔗 Shared</span>` : "";
+    ? `<span class="pill shared-pill" data-tip="Active unlisted share link · click to copy or manage" onclick="event.stopPropagation(); shareHubNote(${escJsAttr(n.id)})">🔗 Shared</span>` : "";
+  const replyBadge = typeof renderCoachingReplyBadgeHtml === "function" ? renderCoachingReplyBadgeHtml(n) : "";
+  const coachingThreadHtml = (!isResp && typeof renderCoachingRepliesThreadHtml === "function")
+    ? renderCoachingRepliesThreadHtml(n, { surface: "notes", noteId: n.id, roundId: n.round_id, startGf: n.start_gf, endGf: n.end_gf })
+    : "";
   const hpPill = (isResp && typeof _formatHpSwingPill === "function") ? _formatHpSwingPill(n) : "";
 
   const displayTags = getDisplayTagsForItem(n);
@@ -444,7 +448,7 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
 
   let bodyHtml = "";
   if (n.needs_note) {
-    const hint = "No written note yet — click Edit to add one";
+    const hint = "No written note yet. Click Edit to add one";
     bodyHtml = `<div class="hub-note-placeholder">${hint}</div>`;
   } else {
     bodyHtml = `<div class="hub-note-body ${kindCls}">${esc(n.note)}</div>`;
@@ -648,10 +652,12 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
           ${originPill}
           ${respOrphanPill}
           ${sharedPill}
+          ${replyBadge}
           ${hpPill}
         </div>
       </div>
       ${innerContent}
+      ${coachingThreadHtml}
       ${threadHtml}
     </div>
   `;
@@ -1067,6 +1073,20 @@ function openMatchFromNote(id) {
     start_gf: n.start_gf,
     end_gf: n.end_gf,
     anchor_gf: n.anchor_gf,
+    autoPlay: false,
+  });
+}
+
+function openMatchFromNoteAtFrame(id, targetGf) {
+  const n = state.hubNotes.find(x => x.id === id);
+  if (!n) return;
+  const gf = Number(targetGf);
+  state.returnView = "notes";
+  openMatch(n.quark_id, n.perspective, {
+    round_id: n.round_id,
+    start_gf: n.start_gf,
+    end_gf: n.end_gf,
+    anchor_gf: Number.isFinite(gf) && gf > 0 ? gf : n.anchor_gf,
     autoPlay: false,
   });
 }

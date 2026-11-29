@@ -44,8 +44,11 @@ from fightcade_analysis.round_renderer import mobile_manifest_path
 R2_ACCOUNT_ID_RE = re.compile(r"^[a-f0-9]{32}$", re.IGNORECASE)
 R2_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 R2_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
-BYOC_KEY_RE = re.compile(r"^replays/[A-Za-z0-9_-]{3,64}/[A-Za-z0-9_.-]{1,120}$")
+BYOC_KEY_RE = re.compile(
+    r"^(?:replays/[A-Za-z0-9_-]{3,64}/[A-Za-z0-9_.-]{1,120}|responses/[A-Za-z0-9_-]{3,128}/(?:clip\.mp4|overlay\.json\.gz))$"
+)
 QUARK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+RESP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
 
 DEFAULT_BYOC_CAP_GB: float = 9.0
 MIN_BYOC_CAP_GB: float = 0.5
@@ -1157,6 +1160,118 @@ def _list_recent_ready_quarks(data_dir: Path, limit: int = 5) -> list[str]:
     return [qid for _, qid in items[: max(1, min(20, int(limit or 5)))]]
 
 
+def sync_response_to_byoc(
+    resp_id: str,
+    *,
+    data_dir: Path = DEFAULT_DATA_DIR,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Upload a rendered Labbed Answer (`data/responses/<resp_id>/{clip.mp4,overlay.json}`) to user BYOC R2."""
+    rid = str(resp_id or "").strip()
+    if not RESP_ID_RE.match(rid):
+        raise ValueError(f"Invalid response_id: {resp_id!r}")
+    cfg = load_byoc_config(data_dir)
+    if not cfg:
+        return {"ok": False, "skipped": True, "reason": "byoc_not_connected"}
+
+    data_root = data_dir.resolve()
+    resp_dir = data_root / "responses" / rid
+    clip_path = resp_dir / "clip.mp4"
+    if not clip_path.is_file() or clip_path.stat().st_size <= 0:
+        return {"ok": False, "skipped": True, "reason": "clip_not_found"}
+
+    clip_key = validate_byoc_key(f"responses/{rid}/clip.mp4")
+    clip_bytes = put_object(cfg, clip_key, clip_path, "video/mp4", session=session)
+
+    overlay_key: str | None = None
+    overlay_bytes = 0
+    ov_path = resp_dir / "overlay.json"
+    if ov_path.is_file() and ov_path.stat().st_size > 2:
+        overlay_key = validate_byoc_key(f"responses/{rid}/overlay.json.gz")
+        gz_bytes = gzip.compress(ov_path.read_bytes(), compresslevel=6)
+        overlay_bytes = put_object(
+            cfg,
+            overlay_key,
+            gz_bytes,
+            "application/json",
+            content_encoding="gzip",
+            session=session,
+        )
+
+    patch: dict[str, Any] = {
+        "byoc_response_clip_key": clip_key,
+        "byoc_response_overlay_key": overlay_key,
+    }
+    try:
+        update_annotation(rid, patch, data_dir=data_root, async_bake=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        from fightcade_analysis.cloud_sync import schedule_metadata_sync
+
+        schedule_metadata_sync(data_root, delay_s=0.5)
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "ok": True,
+        "response_id": rid,
+        "byoc_response_clip_key": clip_key,
+        "byoc_response_overlay_key": overlay_key,
+        "total_bytes": int(clip_bytes + overlay_bytes),
+    }
+
+
+def delete_response_from_byoc(
+    clip_key: str | None,
+    overlay_key: str | None = None,
+    *,
+    data_dir: Path = DEFAULT_DATA_DIR,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Best-effort delete remote BYOC R2 objects for a deleted Labbed Answer (non-fatal)."""
+    cfg = load_byoc_config(data_dir)
+    if not cfg:
+        return {"ok": True, "skipped": True, "deleted": []}
+    deleted: list[str] = []
+    for k in (clip_key, overlay_key):
+        raw = str(k or "").strip()
+        if not raw:
+            continue
+        try:
+            clean = validate_byoc_key(raw)
+            delete_object(cfg, clean, session=session)
+            deleted.append(clean)
+        except Exception:  # noqa: BLE001
+            continue
+    return {"ok": True, "deleted": deleted}
+
+
+def trigger_background_response_byoc_sync(
+    resp_id: str,
+    *,
+    data_dir: Path = DEFAULT_DATA_DIR,
+    session: requests.Session | None = None,
+) -> bool:
+    """Kick off a non-blocking background upload for a single Labbed Answer when BYOC is connected."""
+    cfg = load_byoc_config(data_dir)
+    if not cfg or not get_cloud_token(data_dir):
+        return False
+    rid = str(resp_id or "").strip()
+    if not RESP_ID_RE.match(rid):
+        return False
+
+    def _run() -> None:
+        try:
+            sync_response_to_byoc(rid, data_dir=data_dir, session=session)
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_run, name=f"byoc-resp-{rid[:16]}", daemon=True).start()
+    return True
+
+
 def trigger_background_byoc_sync(
     data_dir: Path = DEFAULT_DATA_DIR,
     *,
@@ -1165,7 +1280,7 @@ def trigger_background_byoc_sync(
     only_if_auto: bool = False,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
-    """Start a non-blocking background thread syncing one or recent matches + pulling mobile notes."""
+    """Start a non-blocking background thread syncing one or recent matches + responses + pulling mobile notes."""
     cfg = load_byoc_config(data_dir)
     if not cfg:
         return {"ok": False, "started": False, "reason": "byoc_not_connected"}
@@ -1188,6 +1303,20 @@ def trigger_background_byoc_sync(
             for qid in targets:
                 _set_sync_runtime(active_quark_id=qid)
                 sync_match_to_byoc(qid, data_dir=data_dir, session=session)
+            # Pick up any unsynced Labbed Answers (takeover_response clips)
+            try:
+                for ann in list_annotations(data_dir):
+                    if (
+                        str(ann.get("source") or "").lower() == "takeover_response"
+                        and not ann.get("byoc_response_clip_key")
+                        and ann.get("id")
+                    ):
+                        try:
+                            sync_response_to_byoc(str(ann["id"]), data_dir=data_dir, session=session)
+                        except Exception:  # noqa: BLE001
+                            continue
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 from fightcade_analysis.cloud_sync import sync_metadata_with_cloud
 

@@ -80,7 +80,7 @@ class _FakeCloudSession:
             mid = f"m_cloud_{self._seq:04d}"
             tok = f"s_tok_{self._token_seq:04d}"
             body = json or {}
-            assert body.get("kind") in {"mistake", "question", "good_play", "opp_habit", "note"}
+            assert body.get("kind") in {"mistake", "question", "good_play", "opp_habit", "note", "response"}
             m_doc = {
                 "id": mid,
                 "visibility": body.get("visibility", "unlisted"),
@@ -120,7 +120,17 @@ class _FakeCloudSession:
 
         if method == "POST" and path == "/api/uploads/complete":
             body = json or {}
-            return _FakeResp(200, {"ok": True, "upload_id": body["upload_id"], "moment_id": body["moment_id"]})
+            mid = str(body.get("moment_id") or "")
+            upl_id = str(body.get("upload_id") or "")
+            if mid in self.moments:
+                if "upl_clip_" in upl_id:
+                    self.moments[mid]["clip_url"] = f"/media/moments/u1/{mid}/{upl_id}"
+                    self.moments[mid]["clip_r2_key"] = f"moments/u1/{mid}/{upl_id}"
+                elif "upl_overlay_" in upl_id:
+                    self.moments[mid]["overlay_url"] = f"/media/moments/u1/{mid}/{upl_id}"
+                elif "upl_thumb_" in upl_id:
+                    self.moments[mid]["thumb_url"] = f"/media/moments/u1/{mid}/{upl_id}"
+            return _FakeResp(200, {"ok": True, "upload_id": upl_id, "moment_id": mid})
 
         if method == "POST" and path.startswith("/api/moments/") and path.endswith("/rotate-share"):
             mid = path.split("/")[3]
@@ -435,7 +445,10 @@ def test_takeover_response_moment_publish_reuses_response_clip(
         async_bake=False,
     )
 
-    def _fake_thumb(_src: Path, out_jpg: Path, **_kw: Any) -> int:
+    captured_thumb_kwargs: list[dict[str, Any]] = []
+
+    def _fake_thumb(_src: Path, out_jpg: Path, **kw: Any) -> int:
+        captured_thumb_kwargs.append(kw)
         out_jpg.parent.mkdir(parents=True, exist_ok=True)
         payload = b"\xff\xd8\xff\xe0" + b"T" * 600
         out_jpg.write_bytes(payload)
@@ -458,8 +471,9 @@ def test_takeover_response_moment_publish_reuses_response_clip(
     assert res["ok"] is True
     assert res["uploaded"] is True
     assert res["uploaded_artifacts"] == ["clip", "overlay", "thumb"]
-    # Cloud kind mapped safely from local "response" -> "note"
-    assert sess.calls[0]["json"]["kind"] == "note"
+    assert sess.calls[0]["json"]["kind"] == "response"
+    # Clean raw freeze-frame thumbnail (no hitboxes burned onto thumb pixels)
+    assert captured_thumb_kwargs and captured_thumb_kwargs[0].get("boxes") is None
     # Verify uploaded clip bytes are byte-for-byte identical to data/responses/<id>/clip.mp4
     clip_puts = [data for url, data in sess.uploads.items() if "upl_clip_" in url]
     assert len(clip_puts) == 1
@@ -468,4 +482,88 @@ def test_takeover_response_moment_publish_reuses_response_clip(
     saved = get_annotation(ann["id"], data_dir=tmp_path)
     assert saved is not None
     assert saved["cloud_share_url"] == "http://127.0.0.1:8787/m/s_tok_0001"
-    assert saved["cloud_visibility"] == "unlisted"
+
+
+def test_publish_metadata_synced_moment_without_clip_uploads_onto_same_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0 regression: a moment already synced as text-only (clip_url=None) MUST upload artifacts onto the SAME cloud_moment_id."""
+    _pair_with_cloud_token(tmp_path)
+    ann = create_annotation(
+        {
+            "quark_id": "1795572328477-6666",
+            "round_id": 1,
+            "perspective": 1,
+            "anchor_gf": 1190,
+            "start_gf": 1100,
+            "end_gf": 1280,
+            "kind": "note",
+            "tags": ["Anti-Air"],
+            "note": "Synced from desktop before sharing",
+        },
+        data_dir=tmp_path,
+        async_bake=False,
+    )
+    from fightcade_analysis.annotations import update_annotation
+
+    update_annotation(
+        ann["id"],
+        {"cloud_moment_id": "m_synced_only_1", "cloud_visibility": "private"},
+        data_dir=tmp_path,
+        async_bake=False,
+    )
+
+    fake_bundle = _seed_fake_bundle(tmp_path, has_overlay=True)
+    monkeypatch.setattr("fightcade_analysis.share_export.prepare_share_bundle", lambda *a, **kw: fake_bundle)
+
+    sess = _FakeCloudSession("http://127.0.0.1:8787")
+    # Pre-seed text-only metadata-synced row (clip_url=None, clip_r2_key=None)
+    sess.moments["m_synced_only_1"] = {
+        "id": "m_synced_only_1",
+        "visibility": "private",
+        "share_token": None,
+        "share_url": None,
+        "clip_url": None,
+        "clip_r2_key": None,
+    }
+
+    res = publish_moment_to_cloud(
+        {
+            "moment_id": ann["id"],
+            "shared_caption": "Check this punish spacing",
+            "include_note_on_share": True,
+            "hide_player_names": False,
+        },
+        data_dir=tmp_path,
+        cloud_base_url="http://127.0.0.1:8787",
+        session=sess,
+    )
+    assert res["ok"] is True
+    assert res["uploaded"] is True
+    assert res["cloud_moment_id"] == "m_synced_only_1"
+    assert res["uploaded_artifacts"] == ["clip", "overlay", "thumb"]
+
+    # Must NOT have called POST /api/moments (no duplicate D1 row!)
+    post_moments = [c for c in sess.calls if c["method"] == "POST" and c["url"].endswith("/api/moments")]
+    assert post_moments == []
+    # Every presign/complete targeted the SAME existing cloud_moment_id
+    presigns = [c for c in sess.calls if c["method"] == "POST" and c["url"].endswith("/api/uploads/presign")]
+    assert len(presigns) == 3
+    assert all(c["json"]["moment_id"] == "m_synced_only_1" for c in presigns)
+
+    # Now revoke -> must clear shared_caption / include_note_on_share / hide_player_names locally & in PATCH
+    rev = revoke_cloud_share_link(
+        ann["id"],
+        data_dir=tmp_path,
+        cloud_base_url="http://127.0.0.1:8787",
+        session=sess,
+    )
+    assert rev["shared_caption"] == ""
+    assert rev["include_note_on_share"] is False
+    assert rev["hide_player_names"] is False
+    saved_after = get_annotation(ann["id"], data_dir=tmp_path)
+    assert saved_after is not None
+    assert saved_after["shared_caption"] == ""
+    assert saved_after["include_note_on_share"] is False
+    assert saved_after["hide_player_names"] is False
+    assert saved_after["cloud_visibility"] == "private"

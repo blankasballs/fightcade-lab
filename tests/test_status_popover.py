@@ -162,7 +162,8 @@ def test_local_healthy_idle_popover_and_disclosures():
     assert "Cloud Sharing" in idle
     assert "Not connected" in idle
     assert "Connect →" in idle
-    assert "Replay Storage" in idle
+    assert "Local Replay Cache" in idle
+    assert "Replay Storage" not in idle
     assert "0.84 / 5 GB" in idle
     assert "Adjust ▾" in idle
     assert "▸ Setup &amp; Diagnostics" in idle
@@ -175,8 +176,10 @@ def test_local_healthy_idle_popover_and_disclosures():
     assert "popDiskCapGb" not in idle
     assert "Fast Engine ✓" not in idle
 
-    assert "● Connected" in res["idleConnected"]
-    assert "Reconnect" in res["idleConnected"]
+    # Redundant top-level Cloud Sharing row removed when healthy & connected; moved to Diagnostics
+    assert "Cloud Sharing" not in res["idleConnected"]
+    assert "● Connected" not in res["idleConnected"]
+    assert "Local Replay Cache" in res["idleConnected"]
 
     assert 'id="popDiskCapGb"' in res["withStorageOpen"]
     assert "Save Cap" in res["withStorageOpen"]
@@ -186,7 +189,9 @@ def test_local_healthy_idle_popover_and_disclosures():
     assert "Fast Engine ✓" in res["withDiagOpen"]
     assert "Detected ✓" in res["withDiagOpen"]
     assert "Grouflon Hitboxes" not in res["withDiagOpen"]
-    assert "Scan Latest Match" in res["withDiagOpen"]
+    assert "Process Latest Match" in res["withDiagOpen"]
+    assert "Reconnect Cloud Account" in res["withDiagOpen"]
+    assert "Scan Latest Match" not in res["withDiagOpen"]
     assert "popScanUser" not in res["withDiagOpen"]
     assert "Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow." in idle
     assert "Your browser may ask permission" not in res["idleConnected"]
@@ -322,7 +327,7 @@ def test_hosted_mode_popover_and_pill_labels():
     assert res["pErr"] == "Attention"
     assert res["pSetup"] == "Needs Setup"
     assert res["pMatch"] == "In Match"
-    assert res["pScan"] == "Scanning..."
+    assert res["pScan"] == "Processing..."
     assert res["pRender"] == "Rendering 2/4"
     assert res["pWork"] == "Working..."
     assert res["pWatch"] == "Watching"

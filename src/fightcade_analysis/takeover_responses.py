@@ -532,6 +532,18 @@ class TakeoverExportWatcher:
                     self._last_error = None
                 processed += 1
                 print(f"[responses] Rendered Takeover Response '{resp_id}' in {res.get('render_s', 0)}s")
+                try:
+                    from fightcade_analysis.cloud_sync import schedule_metadata_sync
+
+                    schedule_metadata_sync(self.data_dir, delay_s=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    from fightcade_analysis.byoc_r2 import trigger_background_response_byoc_sync
+
+                    trigger_background_response_byoc_sync(resp_id, data_dir=self.data_dir)
+                except Exception:  # noqa: BLE001
+                    pass
             except Exception as exc:  # noqa: BLE001
                 err_msg = f"Failed to render Takeover Response '{json_path.name}': {exc}"
                 print(f"[responses] ERROR: {err_msg}")

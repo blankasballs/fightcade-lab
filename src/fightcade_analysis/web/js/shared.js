@@ -64,6 +64,11 @@ function drawSharedOverlayFrame() {
   if (playBtn) {
     playBtn.textContent = sv.paused ? "▶" : "❚❚";
   }
+  const progFill = document.getElementById("sharedProgFill");
+  if (progFill && sv.duration && Number.isFinite(sv.duration) && sv.duration > 0) {
+    const pct = Math.max(0, Math.min(100, (sv.currentTime / sv.duration) * 100));
+    progFill.style.width = `${pct.toFixed(2)}%`;
+  }
 
   if (sc) {
     if (state.sharedOverlay) {
@@ -72,6 +77,46 @@ function drawSharedOverlayFrame() {
       sc.getContext("2d").clearRect(0, 0, sc.width, sc.height);
     }
   }
+}
+
+function seekSharedClip(ev) {
+  const sv = document.getElementById("sharedVideo");
+  if (!sv || !ev || !ev.currentTarget) return;
+  const dur = Number(sv.duration || 0);
+  if (!Number.isFinite(dur) || dur <= 0) return;
+  const rect = ev.currentTarget.getBoundingClientRect();
+  if (!rect || rect.width <= 0) return;
+  const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+  sv.currentTime = ratio * dur;
+  drawSharedOverlayFrame();
+}
+
+function renderSharedReplyTicks() {
+  const host = document.getElementById("sharedReplyTicks");
+  const item = _activeSharedItem();
+  if (!host || !item || state.activeView !== "shared_moment") {
+    if (host) host.innerHTML = "";
+    return;
+  }
+  const sv = document.getElementById("sharedVideo");
+  const startGf = Number(item.start_gf || 0);
+  const endGf = Number(item.end_gf || 0);
+  const durSec = (sv && Number.isFinite(sv.duration) && sv.duration > 0)
+    ? sv.duration
+    : (endGf > startGf ? (endGf - startGf) / 60.0 : Number(item.clip_duration_s || 0));
+  if (!durSec || durSec <= 0) {
+    host.innerHTML = "";
+    return;
+  }
+  const ticks = (state.sharedReplies || [])
+    .filter(r => r && r.game_frame != null && Number.isFinite(Number(r.game_frame)))
+    .map(r => {
+      const relSec = Math.max(0, (Number(r.game_frame) - startGf) / 60.0);
+      const pct = Math.max(1, Math.min(99, (relSec / durSec) * 100));
+      return `<span class="shared-reply-tick" style="left:${pct.toFixed(2)}%;" title="${esc(r.author_name || "Coach")} @ +${relSec.toFixed(1)}s"></span>`;
+    })
+    .join("");
+  host.innerHTML = ticks;
 }
 
 function seekSharedToGf(targetGf, pauseAfter = true) {
@@ -159,6 +204,7 @@ function _mountSharedStageMedia(item, autoLoopSingle = true) {
   sv.addEventListener("loadedmetadata", () => {
     sv.playbackRate = state.sharedRate || 1;
     sv.play().catch(() => {});
+    renderSharedReplyTicks();
     drawSharedOverlayFrame();
   }, { once: true });
   sv.onseeked = () => drawSharedOverlayFrame();
@@ -271,6 +317,12 @@ function _sharedStageHtml(hasVideo, isPlaylist) {
              <canvas id="sharedOverlayCanvas" width="768" height="576"></canvas>`
           : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px;">No clip uploaded for this moment yet</div>`}
       </div>
+      ${hasVideo
+        ? `<div class="mini-prog-track shared-prog-track" data-tip="Click to scrub clip" onclick="seekSharedClip(event)">
+             <div id="sharedProgFill" class="mini-prog-fill"></div>
+             <div id="sharedReplyTicks" class="shared-reply-ticks"></div>
+           </div>`
+        : ""}
       <div class="studio-video-bar">
         <div class="row" style="gap:5px;">
           <span class="bar-lbl">OVERLAYS</span>
@@ -294,11 +346,7 @@ function _sharedStageHtml(hasVideo, isPlaylist) {
     <div class="transport-bar">
       <div class="transport-steps">
         ${isPlaylist ? `<button class="step-btn" onclick="stepSharedPlaylist(-1)">← Prev</button>` : ""}
-        <button class="step-btn" onclick="stepSharedFrames(-20)">-20f</button>
-        <button class="step-btn" onclick="stepSharedFrames(-5)">-5f</button>
         <button id="btnSharedPlayPause" class="step-btn primary play-btn" onclick="toggleSharedPlay()">❚❚</button>
-        <button class="step-btn" onclick="stepSharedFrames(5)">+5f</button>
-        <button class="step-btn" onclick="stepSharedFrames(20)">+20f</button>
         ${isPlaylist ? `<button class="step-btn" onclick="stepSharedPlaylist(1)">Next →</button>` : ""}
       </div>
       <div class="transport-actions">
@@ -477,6 +525,7 @@ function renderSharedMomentView() {
       </aside>
     </div>
   `;
+  renderSharedReplyTicks();
 }
 
 async function postSharedMomentReply() {
@@ -501,6 +550,7 @@ async function postSharedMomentReply() {
     if (host) host.innerHTML = _renderRepliesListHtml(state.sharedReplies);
     const cnt = document.getElementById("sharedReplyCnt");
     if (cnt) cnt.textContent = String(state.sharedReplies.length);
+    renderSharedReplyTicks();
     toast(game_frame != null ? `Reply pinned at ${formatRelativeClipTime(game_frame, m.start_gf)}` : "Reply posted");
   } catch (err) {
     toast("Reply failed: " + err.message);

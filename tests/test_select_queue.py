@@ -148,8 +148,13 @@ def test_live_match_watcher_auto_scans_on_match_exit(tmp_path: Path):
     assert len(finished2) == 1
     w._scan_finished_match(finished2[0])
     assert scans == [("1795532676436-8992", 2)]
-    assert w.status()["phase"] == "idle"
-    assert "queued 2 Select mark(s)" in w.status()["message"]
+    st = w.status()
+    assert st["phase"] == "idle"
+    assert st["last_scan_at"] is not None
+    assert "Processed 1795532676436-8992 (P2) in 1.2s" in st["message"]
+    assert "Select mark" not in st["message"]
+    assert "Scanning" not in st["message"]
+    assert "—" not in st["message"]
 
 
 def test_server_queue_api_endpoints(tmp_path: Path):

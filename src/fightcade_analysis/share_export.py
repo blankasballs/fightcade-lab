@@ -370,7 +370,7 @@ def prepare_share_bundle(
     data_root = data_dir.resolve()
     mf_path = mobile_manifest_path(qid, data_dir=data_root)
     if not mf_path.is_file():
-        raise FileNotFoundError(f"Replay manifest not found for {qid} — process the match locally first.")
+        raise FileNotFoundError(f"Replay manifest not found for {qid}. Process the match locally first.")
 
     raw_mf = json.loads(mf_path.read_text(encoding="utf-8"))
     mf = ensure_manifest_matches(raw_mf, viewer_side=persp, data_dir=data_root)
@@ -453,13 +453,13 @@ def prepare_share_bundle(
         if isinstance(frame_entry, list) and len(frame_entry) >= 5 and isinstance(frame_entry[4], list):
             anchor_boxes = frame_entry[4]
 
-    # 3. thumb.jpg (768x576 exact 4:3 with hitboxes baked onto pixels)
+    # 3. thumb.jpg (clean raw 768x576 exact 4:3 freeze-frame, no burned-in hitboxes)
     thumb_path = bundle_dir / "thumb.jpg"
     thumb_bytes = render_hitbox_thumb_jpg(
         clip_path,
         thumb_path,
         offset_s=anchor_rel_s,
-        boxes=anchor_boxes,
+        boxes=None,
         src_w=int(ov_slice.get("w") or 384),
         src_h=int(ov_slice.get("h") or 224),
         ffmpeg_exe=ffmpeg_exe,
@@ -531,7 +531,7 @@ def prepare_share_bundle(
 # Cloud Publish, Update, Rotate & Revoke (Server-to-Server with Bearer Token)
 # ---------------------------------------------------------------------------
 
-_CLOUD_VALID_KINDS: frozenset[str] = frozenset({"mistake", "question", "good_play", "opp_habit", "note"})
+_CLOUD_VALID_KINDS: frozenset[str] = frozenset({"mistake", "question", "good_play", "opp_habit", "note", "response"})
 _MOMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
 
 
@@ -738,14 +738,14 @@ def prepare_response_share_bundle(
                 break
         thumb_offset_s = max(0.0, min(max(0.0, duration_s - 0.05), round(chosen_idx / 60.0, 3)))
 
-    # 3. Render 768x576 hitbox thumb.jpg from clip.mp4
+    # 3. Render clean raw 768x576 thumb.jpg from clip.mp4 (no burned-in hitboxes)
     thumb_path = bundle_dir / "thumb.jpg"
     try:
         thumb_bytes = render_hitbox_thumb_jpg(
             clip_path,
             thumb_path,
             offset_s=thumb_offset_s,
-            boxes=anchor_boxes,
+            boxes=None,
             src_w=int(ov_payload.get("w") or 384),
             src_h=int(ov_payload.get("h") or 224),
             ffmpeg_exe=ffmpeg_exe,
@@ -755,7 +755,7 @@ def prepare_response_share_bundle(
             clip_path,
             thumb_path,
             offset_s=0.0,
-            boxes=anchor_boxes,
+            boxes=None,
             src_w=int(ov_payload.get("w") or 384),
             src_h=int(ov_payload.get("h") or 224),
             ffmpeg_exe=ffmpeg_exe,
@@ -883,7 +883,7 @@ def _cloud_request_json(
     data = _parse_cloud_json(resp, f"Cloud returned HTTP {status}")
     if status == 401:
         raise CloudNotConnectedError(
-            "Your Fightcade Lab cloud connection expired — reconnect your account to share."
+            "Your Fightcade Lab cloud connection expired. Reconnect your account to share."
         )
     return status, data
 
@@ -1047,6 +1047,9 @@ def publish_moment_to_cloud(
     ).strip() or None
 
     # Fast-path: update existing cloud moment settings / re-enable unlisted link without re-uploading media
+    # ONLY return early if the existing cloud moment already has an uploaded clip!
+    reused_cloud_moment: dict[str, Any] | None = None
+    reused_cm_id: str | None = None
     if existing_cloud_id and not force_new:
         patch_body = {
             "visibility": "unlisted",
@@ -1077,31 +1080,37 @@ def publish_moment_to_cloud(
         else:
             cloud_moment = patch_data.get("moment") or {}
             cm_id = str(cloud_moment.get("id") or existing_cloud_id)
-            share_tok = cloud_moment.get("share_token")
-            share_url = cloud_moment.get("share_url") or (f"{base_url}/m/{share_tok}" if share_tok else f"{base_url}/m/{cm_id}")
-            vis = str(cloud_moment.get("visibility") or "unlisted")
-            local_patch = {
-                "cloud_moment_id": cm_id,
-                "cloud_share_token": share_tok,
-                "cloud_share_url": share_url,
-                "cloud_visibility": vis,
-                "shared_caption": shared_caption,
-                "include_note_on_share": include_note_on_share,
-                "hide_player_names": hide_player_names,
-            }
-            if moment_id:
-                _persist_local_cloud_meta(moment_id, resolved_source, local_patch, data_root=data_root)
-            return {
-                "ok": True,
-                "updated": True,
-                "uploaded": False,
-                "local_moment_id": moment_id or None,
-                "source": resolved_source,
-                "moment": cloud_moment,
-                **local_patch,
-            }
+            has_uploaded_clip = bool(cloud_moment.get("clip_url") or cloud_moment.get("clip_r2_key"))
+            if has_uploaded_clip:
+                share_tok = cloud_moment.get("share_token")
+                share_url = cloud_moment.get("share_url") or (f"{base_url}/m/{share_tok}" if share_tok else f"{base_url}/m/{cm_id}")
+                vis = str(cloud_moment.get("visibility") or "unlisted")
+                local_patch = {
+                    "cloud_moment_id": cm_id,
+                    "cloud_share_token": share_tok,
+                    "cloud_share_url": share_url,
+                    "cloud_visibility": vis,
+                    "shared_caption": shared_caption,
+                    "include_note_on_share": include_note_on_share,
+                    "hide_player_names": hide_player_names,
+                }
+                if moment_id:
+                    _persist_local_cloud_meta(moment_id, resolved_source, local_patch, data_root=data_root)
+                return {
+                    "ok": True,
+                    "updated": True,
+                    "uploaded": False,
+                    "local_moment_id": moment_id or None,
+                    "source": resolved_source,
+                    "moment": cloud_moment,
+                    **local_patch,
+                }
+            # Existing D1 moment came from text-only metadata sync (clip_r2_key IS NULL):
+            # reuse cm_id to preserve local_id/playlists/replies, then build & upload all artifacts onto it!
+            reused_cloud_moment = cloud_moment
+            reused_cm_id = cm_id
 
-    # Fresh cloud publish: build local share artifacts first
+    # Build local share artifacts (fresh publish OR backfilling media onto metadata-synced cloud moment)
     if is_resp:
         resp_id = moment_id or str(payload.get("response_id") or "").strip()
         bundle = prepare_response_share_bundle(
@@ -1145,52 +1154,78 @@ def publish_moment_to_cloud(
         )
 
     eff_title = title or bundle.get("title") or f"{bundle.get('self_char') or 'P1'} vs {bundle.get('opp_char') or 'P2'} · R{bundle['round_id']}"
-    create_body = {
-        "visibility": "unlisted",
-        "quark_id": bundle["quark_id"],
-        "game_id": bundle.get("game_id") or "sfiii3nr1",
-        "round_id": max(1, int(bundle["round_id"])),
-        "perspective": normalize_side(bundle["perspective"]),
-        "start_gf": max(0, int(bundle["start_gf"])),
-        "end_gf": max(int(bundle["start_gf"]) + 1, int(bundle["end_gf"])),
-        "anchor_gf": max(0, int(bundle["anchor_gf"])),
-        "kind": cloud_kind,
-        "title": str(eff_title)[:160],
-        "question": question,
-        "shared_caption": shared_caption,
-        "note": note,
-        "include_note_on_share": include_note_on_share,
-        "hide_player_names": hide_player_names,
-        "tags": tags,
-        "p1_name": str(bundle.get("p1_name") or ""),
-        "p2_name": str(bundle.get("p2_name") or ""),
-        "p1_char": str(bundle.get("p1_char") or ""),
-        "p2_char": str(bundle.get("p2_char") or ""),
-        "self_char": str(bundle.get("self_char") or ""),
-        "opp_char": str(bundle.get("opp_char") or ""),
-        "clip_width": int(bundle.get("width") or SHARE_CLIP_WIDTH),
-        "clip_height": int(bundle.get("height") or SHARE_CLIP_HEIGHT),
-        "clip_duration_s": float(bundle.get("duration_s") or 0),
-    }
-
-    st_create, create_data = _cloud_request_json(
-        sess,
-        "POST",
-        f"{base_url}/api/moments",
-        cloud_token=cloud_token,
-        json_body=create_body,
-    )
-    if st_create >= 400 or create_data.get("ok") is False or not isinstance(create_data.get("moment"), dict):
-        raise CloudPublishError(
-            str(create_data.get("error") or f"Failed to create cloud moment (HTTP {st_create})"),
-            status_code=st_create,
-            code=create_data.get("code"),
+    if reused_cm_id:
+        cm_id = reused_cm_id
+        cloud_moment = dict(reused_cloud_moment or {})
+        meta_patch_body = {
+            "visibility": "unlisted",
+            "title": str(eff_title)[:160],
+            "p1_name": str(bundle.get("p1_name") or ""),
+            "p2_name": str(bundle.get("p2_name") or ""),
+            "p1_char": str(bundle.get("p1_char") or ""),
+            "p2_char": str(bundle.get("p2_char") or ""),
+            "self_char": str(bundle.get("self_char") or ""),
+            "opp_char": str(bundle.get("opp_char") or ""),
+            "clip_width": int(bundle.get("width") or SHARE_CLIP_WIDTH),
+            "clip_height": int(bundle.get("height") or SHARE_CLIP_HEIGHT),
+            "clip_duration_s": float(bundle.get("duration_s") or 0),
+        }
+        st_mp, mp_data = _cloud_request_json(
+            sess,
+            "PATCH",
+            f"{base_url}/api/moments/{cm_id}",
+            cloud_token=cloud_token,
+            json_body=meta_patch_body,
         )
+        if st_mp < 400 and isinstance(mp_data.get("moment"), dict):
+            cloud_moment = mp_data["moment"]
+    else:
+        create_body = {
+            "visibility": "unlisted",
+            "quark_id": bundle["quark_id"],
+            "game_id": bundle.get("game_id") or "sfiii3nr1",
+            "round_id": max(1, int(bundle["round_id"])),
+            "perspective": normalize_side(bundle["perspective"]),
+            "start_gf": max(0, int(bundle["start_gf"])),
+            "end_gf": max(int(bundle["start_gf"]) + 1, int(bundle["end_gf"])),
+            "anchor_gf": max(0, int(bundle["anchor_gf"])),
+            "kind": cloud_kind,
+            "title": str(eff_title)[:160],
+            "question": question,
+            "shared_caption": shared_caption,
+            "note": note,
+            "include_note_on_share": include_note_on_share,
+            "hide_player_names": hide_player_names,
+            "tags": tags,
+            "p1_name": str(bundle.get("p1_name") or ""),
+            "p2_name": str(bundle.get("p2_name") or ""),
+            "p1_char": str(bundle.get("p1_char") or ""),
+            "p2_char": str(bundle.get("p2_char") or ""),
+            "self_char": str(bundle.get("self_char") or ""),
+            "opp_char": str(bundle.get("opp_char") or ""),
+            "clip_width": int(bundle.get("width") or SHARE_CLIP_WIDTH),
+            "clip_height": int(bundle.get("height") or SHARE_CLIP_HEIGHT),
+            "clip_duration_s": float(bundle.get("duration_s") or 0),
+        }
 
-    cloud_moment = create_data["moment"]
-    cm_id = str(cloud_moment.get("id") or "").strip()
-    if not cm_id:
-        raise CloudPublishError("Cloud returned moment without an id", status_code=502)
+        st_create, create_data = _cloud_request_json(
+            sess,
+            "POST",
+            f"{base_url}/api/moments",
+            cloud_token=cloud_token,
+            json_body=create_body,
+        )
+        if st_create >= 400 or create_data.get("ok") is False or not isinstance(create_data.get("moment"), dict):
+            raise CloudPublishError(
+                str(create_data.get("error") or f"Failed to create cloud moment (HTTP {st_create})"),
+                status_code=st_create,
+                code=create_data.get("code"),
+            )
+
+        cloud_moment = create_data["moment"]
+        cm_id = str(cloud_moment.get("id") or "").strip()
+        if not cm_id:
+            raise CloudPublishError("Cloud returned moment without an id", status_code=502)
 
     arts = bundle.get("artifacts") or {}
     uploaded_artifacts: list[str] = []
@@ -1371,7 +1406,12 @@ def revoke_cloud_share_link(
         "PATCH",
         f"{base_url}/api/moments/{cm_id}",
         cloud_token=cloud_token,
-        json_body={"visibility": "private"},
+        json_body={
+            "visibility": "private",
+            "shared_caption": "",
+            "include_note_on_share": False,
+            "hide_player_names": False,
+        },
     )
     if st >= 400 or data.get("ok") is False:
         raise CloudPublishError(
@@ -1386,6 +1426,9 @@ def revoke_cloud_share_link(
         "cloud_share_token": None,
         "cloud_share_url": None,
         "cloud_visibility": "private",
+        "shared_caption": "",
+        "include_note_on_share": False,
+        "hide_player_names": False,
     }
     if moment_id:
         _persist_local_cloud_meta(moment_id, resolved_source, local_patch, data_root=data_root)

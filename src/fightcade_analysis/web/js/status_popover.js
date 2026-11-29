@@ -39,7 +39,7 @@ function _formatPopoverJobTitle(job) {
     return `vs ${String(job.opp_name).trim()}`;
   }
   const phase = String(job.phase || job.kind || "").toLowerCase();
-  if (phase.includes("scan")) return "Match scan";
+  if (phase.includes("scan")) return "Replay processing";
   return "Replay processing";
 }
 
@@ -163,7 +163,7 @@ function updateStatusPillUi() {
   } else if (phase === "in_match") {
     pillTxt.textContent = "In Match";
   } else if (phase === "scanning" || phase === "waiting_replay") {
-    pillTxt.textContent = "Scanning...";
+    pillTxt.textContent = "Processing...";
   } else if (activeJobs.length > 0) {
     const j0 = activeJobs[0];
     pillTxt.textContent = j0.progress_total > 0
@@ -351,24 +351,27 @@ function buildStatusPopoverHtml() {
     `;
   }
 
-  // Cloud Sharing key-value row
+  // Cloud Sharing key-value row (shown at top level ONLY when disconnected; healthy state uses Diagnostics link)
   const cloudConnected = Boolean(caps.has_cloud_token);
   const isDirectLocal = !isHostedMode();
   const reconnectAction = isDirectLocal
-    ? `<button type="button" class="link-btn" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Reconnect</button>`
-    : `<a class="link-btn" href="fightcadelab://pair" onclick="event.stopPropagation();">Reconnect</a>`;
+    ? `<button type="button" class="link-btn" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Reconnect Cloud Account</button>`
+    : `<a class="link-btn" href="fightcadelab://pair" onclick="event.stopPropagation();">Reconnect Cloud Account</a>`;
   const connectAction = isDirectLocal
     ? `<button type="button" class="sm primary" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Connect →</button>`
     : `<a class="btn-link sm primary" style="padding:3px 9px; font-size:11.5px;" href="fightcadelab://pair" onclick="event.stopPropagation();">Connect →</a>`;
-  const cloudRightHtml = cloudConnected
-    ? `<span class="row" style="gap:8px; flex-wrap:nowrap;">
-         <span class="env-ok" style="font-size:12px;">● Connected</span>
-         ${reconnectAction}
-       </span>`
-    : `<span class="row" style="gap:8px; flex-wrap:nowrap;">
-         <span style="font-size:12px; color:var(--muted);">Not connected</span>
-         ${connectAction}
-       </span>`;
+  const cloudDisconnectedRowHtml = !cloudConnected
+    ? `
+      <div class="pop-kv-row">
+        <span class="pop-kv-label">Cloud Sharing</span>
+        <span class="row" style="gap:8px; flex-wrap:nowrap;">
+          <span style="font-size:12px; color:var(--muted);">Not connected</span>
+          ${connectAction}
+        </span>
+      </div>
+      <div style="font-size:11px; color:var(--muted-dim); margin:2px 0 6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+    `
+    : "";
 
   // Mobile Replay Sync key-value row
   const byoc = caps.byoc || {};
@@ -426,13 +429,10 @@ function buildStatusPopoverHtml() {
         ${popInstallFastBtn}
         ${popInstallFfmpegBtn}
         ${popRegisterUriBtn}
-        ${(isDirectLocal && canRender) ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Scan Latest Match</button>` : ""}
+        ${(isDirectLocal && canRender) ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Process Latest Match</button>` : ""}
+        ${cloudConnected ? `<div style="margin-top:8px; text-align:right;">${reconnectAction}</div>` : ""}
       </div>
     `
-    : "";
-
-  const cloudPermNoteHtml = !cloudConnected
-    ? `<div style="font-size:11px; color:var(--muted-dim); margin:2px 0 6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`
     : "";
 
   return `
@@ -444,17 +444,13 @@ function buildStatusPopoverHtml() {
     ${warningHtml}
     ${activityHtml}
     <div class="pop-section">
-      <div class="pop-kv-row">
-        <span class="pop-kv-label">Cloud Sharing</span>
-        ${cloudRightHtml}
-      </div>
-      ${cloudPermNoteHtml}
+      ${cloudDisconnectedRowHtml}
       <div class="pop-kv-row">
         <span class="pop-kv-label">Mobile Replay Sync</span>
         ${byocRightHtml}
       </div>
       <div class="pop-kv-row">
-        <span class="pop-kv-label">Replay Storage</span>
+        <span class="pop-kv-label">Local Replay Cache</span>
         <span class="row" style="gap:6px; flex-wrap:nowrap;">
           <span class="mono" style="font-size:12px; color:var(--text-soft);">${esc(storageSummary)}</span>
           <button type="button" class="sm ghost pop-inline-toggle" aria-expanded="${_popStorageOpen ? "true" : "false"}" onclick="togglePopoverStorageEditor(event)">${_popStorageOpen ? "Done ▴" : "Adjust ▾"}</button>
@@ -507,18 +503,18 @@ async function triggerScanLatestFromPopover() {
   const btn = document.getElementById("btnPopScan");
   const uname = String(state.username || DEFAULT_USER || "").trim();
   if (!uname) return toast("Set your Fightcade handle in Matches first");
-  if (btn) { btn.disabled = true; btn.textContent = "Scanning..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "Processing..."; }
   try {
     await api("/api/queue/scan", {
       method: "POST",
       body: JSON.stringify({ username: uname }),
     });
-    toast(`Started scanning latest match for ${uname}`);
+    toast("Processing latest match...");
     if (typeof pollJobs === "function") pollJobs();
   } catch (err) {
-    toast("Scan failed: " + err.message);
+    toast("Processing failed: " + err.message);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Scan Latest Match"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Process Latest Match"; }
   }
 }
 

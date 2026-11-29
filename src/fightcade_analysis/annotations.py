@@ -517,6 +517,14 @@ def update_annotation(
                 it["include_note_on_share"] = bool(patch["include_note_on_share"])
             if "hide_player_names" in patch:
                 it["hide_player_names"] = bool(patch["hide_player_names"])
+            if "byoc_response_clip_key" in patch:
+                val = str(patch["byoc_response_clip_key"] or "").strip()[:256]
+                it["byoc_response_clip_key"] = val or None
+            if "byoc_response_overlay_key" in patch:
+                val = str(patch["byoc_response_overlay_key"] or "").strip()[:256]
+                it["byoc_response_overlay_key"] = val or None
+            if "coaching_replies" in patch and isinstance(patch["coaching_replies"], list):
+                it["coaching_replies"] = list(patch["coaching_replies"])
             it.setdefault("owner", "")
             it.setdefault("goal_ids", [])
             it.setdefault("playlist_ids", [])

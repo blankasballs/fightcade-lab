@@ -14,7 +14,8 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any
+import time
+from typing import Any, Callable
 
 import requests
 
@@ -40,9 +41,71 @@ _SYNC_STATE_LOCK = threading.Lock()
 _SYNC_FLIGHT_LOCK = threading.Lock()
 _DEBOUNCE_LOCK = threading.Lock()
 _DEBOUNCE_TIMERS: dict[str, threading.Timer] = {}
+_ONDEMAND_LOCK = threading.Lock()
+_ONDEMAND_LAST_RUN: dict[str, float] = {}
 
-_CLOUD_VALID_KINDS: frozenset[str] = frozenset({"mistake", "question", "good_play", "opp_habit", "note"})
+_CLOUD_VALID_KINDS: frozenset[str] = frozenset({"mistake", "question", "good_play", "opp_habit", "note", "response"})
 _LOCAL_VALID_PL_KINDS: frozenset[str] = frozenset({"drill", "study", "matchup", "pro_reel"})
+_RESPONSE_META_KEYS: tuple[str, ...] = (
+    "hp_delta_self",
+    "hp_delta_opp",
+    "frame_count",
+    "self_hp_start",
+    "self_hp_end",
+    "opp_hp_start",
+    "opp_hp_end",
+)
+
+
+def _extract_response_meta(rec: dict[str, Any]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    nested = rec.get("response_meta")
+    sources = [nested, rec] if isinstance(nested, dict) else [rec]
+    for src in sources:
+        for k in _RESPONSE_META_KEYS:
+            if k in out:
+                continue
+            val = src.get(k)
+            if val not in (None, ""):
+                try:
+                    out[k] = int(val)
+                except (TypeError, ValueError):
+                    pass
+    return out
+
+
+def _normalize_coaching_replies(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for r in raw:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "").strip()
+        body = str(r.get("body") or "").strip()
+        if not rid and not body:
+            continue
+        gf = r.get("game_frame")
+        try:
+            gf_int = int(gf) if gf not in (None, "") else None
+        except (TypeError, ValueError):
+            gf_int = None
+        out.append(
+            {
+                "id": rid,
+                "author_name": str(r.get("author_name") or "Player").strip() or "Player",
+                "author_avatar": r.get("author_avatar") or None,
+                "game_frame": gf_int,
+                "body": body,
+                "created_at": str(r.get("created_at") or ""),
+            }
+        )
+    return out
+
+
+def _replies_fingerprint(replies: Any) -> list[tuple[str, str, int | None, str]]:
+    norm = _normalize_coaching_replies(replies)
+    return [(r["id"], r["created_at"], r["game_frame"], r["body"]) for r in norm]
 
 
 def sync_state_path(data_dir: Path = DEFAULT_DATA_DIR) -> Path:
@@ -170,34 +233,51 @@ def sync_metadata_with_cloud(
                 return True
             return _to_utc_iso(ts_raw) > last_sync_at
 
+        # Build local_id -> cloud_moment_id hint map up-front for response parent & playlist item resolution
+        ann_cloud_map = {
+            str(a.get("id")): str(a.get("cloud_moment_id"))
+            for a in local_anns
+            if a.get("id") and a.get("cloud_moment_id")
+        }
+
         push_moments: list[dict[str, Any]] = []
         for a in local_anns:
             aid = str(a.get("id") or "").strip()
             qid = str(a.get("quark_id") or "").strip()
             if not aid or not qid:
                 continue
-            # Do not push takeover_response clips as plain cloud moments unless already linked
-            if str(a.get("source") or "") == "takeover_response" and not a.get("cloud_moment_id"):
-                continue
             if not _is_changed(a.get("updated_at") or a.get("created_at")):
                 continue
-            push_moments.append(
-                {
-                    "local_id": aid,
-                    "cloud_moment_id": a.get("cloud_moment_id") or None,
-                    "quark_id": qid,
-                    "round_id": max(1, int(a.get("round_id") or 1)),
-                    "perspective": 2 if int(a.get("perspective") or 1) == 2 else 1,
-                    "start_gf": int(a.get("start_gf") or 0),
-                    "end_gf": int(a.get("end_gf") or 0),
-                    "anchor_gf": int(a.get("anchor_gf") or a.get("start_gf") or 0),
-                    "kind": _map_outgoing_kind(a.get("kind")),
-                    "note": str(a.get("note") or ""),
-                    "tags": list(a.get("tags") or []),
-                    "created_at": _to_utc_iso(a.get("created_at") or a.get("updated_at")),
-                    "updated_at": _to_utc_iso(a.get("updated_at") or a.get("created_at")),
-                }
-            )
+            is_resp = str(a.get("source") or "").strip().lower() == "takeover_response" or str(a.get("kind") or "").strip().lower() == "response"
+            parent_local_id = str(a.get("parent_moment_id") or "").strip() or None
+            mom_payload: dict[str, Any] = {
+                "local_id": aid,
+                "cloud_moment_id": a.get("cloud_moment_id") or None,
+                "quark_id": qid,
+                "round_id": max(1, int(a.get("round_id") or 1)),
+                "perspective": 2 if int(a.get("perspective") or 1) == 2 else 1,
+                "start_gf": int(a.get("start_gf") or 0),
+                "end_gf": int(a.get("end_gf") or 0),
+                "anchor_gf": int(a.get("anchor_gf") or a.get("start_gf") or 0),
+                "kind": "response" if is_resp else _map_outgoing_kind(a.get("kind")),
+                "source": "takeover_response" if is_resp else "annotation",
+                "parent_moment_id": parent_local_id,
+                "parent_local_id": parent_local_id,
+                "parent_cloud_id": ann_cloud_map.get(parent_local_id) if parent_local_id else None,
+                "note": str(a.get("note") or ""),
+                "tags": list(a.get("tags") or []),
+                "created_at": _to_utc_iso(a.get("created_at") or a.get("updated_at")),
+                "updated_at": _to_utc_iso(a.get("updated_at") or a.get("created_at")),
+            }
+            if is_resp:
+                resp_meta = _extract_response_meta(a)
+                if resp_meta:
+                    mom_payload["response_meta"] = resp_meta
+                if a.get("byoc_response_clip_key"):
+                    mom_payload["response_clip_key"] = str(a["byoc_response_clip_key"])
+                if a.get("byoc_response_overlay_key"):
+                    mom_payload["response_overlay_key"] = str(a["byoc_response_overlay_key"])
+            push_moments.append(mom_payload)
 
         pushed_mom_tomb_keys: list[str] = []
         for lid, tinfo in mom_tombs.items():
@@ -227,13 +307,6 @@ def sync_metadata_with_cloud(
                     "updated_at": _to_utc_iso(sn.get("updated_at")),
                 }
             )
-
-        # Build local_id -> cloud_moment_id hint map for playlist item resolution
-        ann_cloud_map = {
-            str(a.get("id")): str(a.get("cloud_moment_id"))
-            for a in local_anns
-            if a.get("id") and a.get("cloud_moment_id")
-        }
 
         push_playlists: list[dict[str, Any]] = []
         for pl in local_pls:
@@ -341,6 +414,7 @@ def sync_metadata_with_cloud(
         pulled_set_notes = 0
         pulled_playlists = 0
         deleted_playlists = 0
+        updated_replies = 0
         cloud_to_local_moment_id: dict[str, str] = {}
 
         # 3. Merge incoming moments & set_notes atomically under _ANN_LOCK
@@ -360,13 +434,38 @@ def sync_metadata_with_cloud(
             deleted_indices: set[int] = set()
             anns_changed = False
 
-            for cm in in_moments:
+            # Process non-response moments first so cloud_to_local_moment_id is populated for response parents
+            def _is_cm_resp(item: Any) -> bool:
+                if not isinstance(item, dict):
+                    return False
+                return (
+                    str(item.get("source") or "").strip().lower() == "takeover_response"
+                    or str(item.get("kind") or "").strip().lower() == "response"
+                )
+
+            ordered_in_moments = [
+                *[x for x in in_moments if not _is_cm_resp(x)],
+                *[x for x in in_moments if _is_cm_resp(x)],
+            ]
+
+            for cm in ordered_in_moments:
                 if not isinstance(cm, dict):
                     continue
                 cm_id = str(cm.get("id") or "").strip()
                 cm_local_id = str(cm.get("local_id") or "").strip()
                 cm_updated = _to_utc_iso(cm.get("updated_at") or cm.get("created_at"))
                 cm_deleted = str(cm.get("deleted_at") or "").strip() or None
+                cm_is_resp = _is_cm_resp(cm)
+                cm_parent_local = str(cm.get("parent_local_id") or "").strip()
+                cm_parent_cloud = str(cm.get("parent_moment_id") or "").strip()
+                resolved_local_parent = (
+                    (cm_parent_local if (cm_parent_local and cm_parent_local in by_id) else None)
+                    or (cloud_to_local_moment_id.get(cm_parent_cloud) if cm_parent_cloud else None)
+                    or cm_parent_local
+                    or cm_parent_cloud
+                    or None
+                )
+                cm_replies = _normalize_coaching_replies(cm.get("coaching_replies")) if "coaching_replies" in cm else None
 
                 idx: int | None = None
                 if cm_local_id and cm_local_id in by_id:
@@ -393,15 +492,34 @@ def sync_metadata_with_cloud(
                             cur["cloud_moment_id"] = cm_id
                             by_cloud[cm_id] = idx
                             anns_changed = True
+                    # Always merge read-only coaching_replies even if the moment itself wasn't edited
+                    if cm_replies is not None:
+                        if _replies_fingerprint(cur.get("coaching_replies")) != _replies_fingerprint(cm_replies):
+                            cur["coaching_replies"] = cm_replies
+                            anns_changed = True
+                            updated_replies += 1
+                    if cm_is_resp and not cur.get("byoc_response_clip_key") and cm.get("response_clip_key"):
+                        cur["byoc_response_clip_key"] = str(cm["response_clip_key"])
+                        anns_changed = True
+                    if cm_is_resp and not cur.get("byoc_response_overlay_key") and cm.get("response_overlay_key"):
+                        cur["byoc_response_overlay_key"] = str(cm["response_overlay_key"])
+                        anns_changed = True
                     local_ts = _to_utc_iso(cur.get("updated_at") or cur.get("created_at"))
                     if cm_updated > local_ts:
                         cur["note"] = str(cm.get("note") or "")
                         if isinstance(cm.get("tags"), list):
                             cur["tags"] = [str(t).strip() for t in cm["tags"] if str(t).strip()][:12]
-                        if str(cur.get("source") or "") != "takeover_response":
+                        if str(cur.get("source") or "") != "takeover_response" and not cm_is_resp:
                             k_in = str(cm.get("kind") or "note").strip().lower()
                             if k_in in VALID_KINDS:
                                 cur["kind"] = k_in
+                        if cm_is_resp:
+                            cur["source"] = "takeover_response"
+                            cur["kind"] = "response"
+                            if resolved_local_parent and not cur.get("parent_moment_id"):
+                                cur["parent_moment_id"] = resolved_local_parent
+                            for rk, rv in _extract_response_meta(cm).items():
+                                cur[rk] = rv
                         if int(cm.get("start_gf") or 0) > 0 and int(cm.get("end_gf") or 0) > int(cm.get("start_gf") or 0):
                             cur["start_gf"] = int(cm["start_gf"])
                             cur["end_gf"] = int(cm["end_gf"])
@@ -436,15 +554,15 @@ def sync_metadata_with_cloud(
                 anchor_gf = max(1, int(cm.get("anchor_gf") or cm.get("start_gf") or 1))
                 start_gf = max(1, int(cm.get("start_gf") or max(1, anchor_gf - 120)))
                 end_gf = max(start_gf + 1, int(cm.get("end_gf") or (start_gf + 90)))
-                k_in = str(cm.get("kind") or "note").strip().lower()
+                k_in = "response" if cm_is_resp else str(cm.get("kind") or "note").strip().lower()
                 if k_in not in VALID_KINDS:
                     k_in = "note"
                 vis = "unlisted" if (str(cm.get("visibility") or "").lower() == "unlisted" and cm.get("share_token")) else "private"
                 rec: dict[str, Any] = {
                     "id": new_local_id,
                     "owner": default_owner,
-                    "source": "annotation",
-                    "parent_moment_id": None,
+                    "source": "takeover_response" if cm_is_resp else "annotation",
+                    "parent_moment_id": resolved_local_parent if cm_is_resp else None,
                     "quark_id": qid,
                     "round_id": round_id,
                     "perspective": persp,
@@ -468,9 +586,17 @@ def sync_metadata_with_cloud(
                     "shared_caption": str(cm.get("shared_caption") or ""),
                     "include_note_on_share": bool(cm.get("include_note_on_share", False)),
                     "hide_player_names": bool(cm.get("hide_player_names", False)),
+                    "coaching_replies": cm_replies if cm_replies is not None else [],
                     "created_at": _to_utc_iso(cm.get("created_at") or cm_updated),
                     "updated_at": cm_updated,
                 }
+                if cm_is_resp:
+                    for rk, rv in _extract_response_meta(cm).items():
+                        rec[rk] = rv
+                    if cm.get("response_clip_key"):
+                        rec["byoc_response_clip_key"] = str(cm["response_clip_key"])
+                    if cm.get("response_overlay_key"):
+                        rec["byoc_response_overlay_key"] = str(cm["response_overlay_key"])
                 new_idx = len(cur_anns)
                 cur_anns.append(rec)
                 by_id[new_local_id] = new_idx
@@ -479,6 +605,8 @@ def sync_metadata_with_cloud(
                     cloud_to_local_moment_id[cm_id] = new_local_id
                 anns_changed = True
                 pulled_moments += 1
+                if cm_replies:
+                    updated_replies += 1
 
             if anns_changed:
                 final_anns = [a for i, a in enumerate(cur_anns) if i not in deleted_indices]
@@ -657,9 +785,24 @@ def sync_metadata_with_cloud(
                 fresh_state["tombstones"]["playlist"].pop(k, None)
             _save_sync_state(fresh_state, data_root)
 
+        changed = bool(
+            pulled_moments
+            or deleted_moments
+            or pulled_set_notes
+            or pulled_playlists
+            or deleted_playlists
+            or updated_replies
+        )
         return {
             "ok": True,
+            "changed": changed,
             "server_time": server_time,
+            "pulled_moments": pulled_moments,
+            "deleted_moments": deleted_moments,
+            "pulled_set_notes": pulled_set_notes,
+            "pulled_playlists": pulled_playlists,
+            "deleted_playlists": deleted_playlists,
+            "updated_replies": updated_replies,
             "pushed": {
                 "moments": len(push_moments),
                 "set_notes": len(push_set_notes),
@@ -671,10 +814,129 @@ def sync_metadata_with_cloud(
                 "set_notes": pulled_set_notes,
                 "playlists": pulled_playlists,
                 "deleted_playlists": deleted_playlists,
+                "updated_replies": updated_replies,
             },
         }
     finally:
         _SYNC_FLIGHT_LOCK.release()
+
+
+def trigger_ondemand_metadata_sync(
+    data_dir: Path = DEFAULT_DATA_DIR,
+    *,
+    force: bool = False,
+    min_interval_s: float = 15.0,
+    session: Any | None = None,
+    cloud_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Run metadata sync with a server-side 15s throttle unless `force=True`."""
+    data_root = data_dir.resolve()
+    key = str(data_root)
+    now_mono = time.monotonic()
+    with _ONDEMAND_LOCK:
+        last = _ONDEMAND_LAST_RUN.get(key, 0.0)
+        if not force and last > 0.0 and (now_mono - last) < float(min_interval_s):
+            return {
+                "ok": True,
+                "changed": False,
+                "throttled": True,
+                "pulled_moments": 0,
+                "pulled_set_notes": 0,
+                "pulled_playlists": 0,
+                "deleted_moments": 0,
+                "deleted_playlists": 0,
+                "updated_replies": 0,
+            }
+        _ONDEMAND_LAST_RUN[key] = now_mono
+
+    res = sync_metadata_with_cloud(data_root, session=session, cloud_base_url=cloud_base_url)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "changed": False,
+            "skipped": bool(res.get("skipped", False)),
+            "reason": res.get("reason"),
+            "error": res.get("error"),
+            "pulled_moments": 0,
+            "pulled_set_notes": 0,
+            "pulled_playlists": 0,
+            "deleted_moments": 0,
+            "deleted_playlists": 0,
+            "updated_replies": 0,
+        }
+    return {
+        "ok": True,
+        "changed": bool(res.get("changed", False)),
+        "skipped": bool(res.get("skipped", False)),
+        "pulled_moments": int(res.get("pulled_moments", 0)),
+        "pulled_set_notes": int(res.get("pulled_set_notes", 0)),
+        "pulled_playlists": int(res.get("pulled_playlists", 0)),
+        "deleted_moments": int(res.get("deleted_moments", 0)),
+        "deleted_playlists": int(res.get("deleted_playlists", 0)),
+        "updated_replies": int(res.get("updated_replies", 0)),
+    }
+
+
+class MetadataSyncPoller:
+    """Lightweight background poller pulling mobile edits & coaching replies to Desktop Companion."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path = DEFAULT_DATA_DIR,
+        base_interval_s: float = 45.0,
+        max_backoff_s: float = 300.0,
+        is_live_match_fn: Callable[[], bool] | None = None,
+        sync_fn: Callable[..., dict[str, Any]] | None = None,
+    ) -> None:
+        self.data_dir = data_dir.resolve()
+        self.base_interval_s = max(1.0, float(base_interval_s))
+        self.max_backoff_s = max(self.base_interval_s, float(max_backoff_s))
+        self._is_live_match_fn = is_live_match_fn
+        self._sync_fn = sync_fn or sync_metadata_with_cloud
+        self._stop_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._current_interval_s = self.base_interval_s
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        self._current_interval_s = self.base_interval_s
+        self._thread = threading.Thread(target=self._loop, name="fc-meta-sync-poller", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def poll_once(self) -> dict[str, Any]:
+        if not get_cloud_token(self.data_dir):
+            self._current_interval_s = self.base_interval_s
+            return {"ok": False, "skipped": True, "reason": "cloud_not_connected"}
+        if self._is_live_match_fn is not None:
+            try:
+                if self._is_live_match_fn():
+                    return {"ok": True, "skipped": True, "reason": "in_live_match"}
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            res = self._sync_fn(self.data_dir)
+            if res.get("ok"):
+                self._current_interval_s = self.base_interval_s
+            elif not res.get("skipped"):
+                self._current_interval_s = min(self.max_backoff_s, self._current_interval_s * 2.0)
+            return res
+        except Exception as exc:  # noqa: BLE001
+            self._current_interval_s = min(self.max_backoff_s, self._current_interval_s * 2.0)
+            return {"ok": False, "error": str(exc)}
+
+    def _loop(self) -> None:
+        while not self._stop_evt.wait(self._current_interval_s):
+            if self._stop_evt.is_set():
+                break
+            self.poll_once()
 
 
 def schedule_metadata_sync(

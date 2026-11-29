@@ -802,10 +802,11 @@ class LiveMatchWatcher:
             "enabled": False,
             "paused": False,
             "phase": "idle",  # idle | paused | in_match | waiting_replay | scanning | error
-            "message": "Watching for live Fightcade matches (tap Select/Coin in-game to mark sequences)",
+            "message": "Watching for live Fightcade matches",
             "active_quark_id": None,
             "active_player": None,
             "last_scan": None,
+            "last_scan_at": None,
         }
 
     def is_paused(self) -> bool:
@@ -821,7 +822,7 @@ class LiveMatchWatcher:
                 self._state["message"] = "Auto-capture paused (resume from Tray or Status menu)"
             else:
                 self._state["phase"] = "idle"
-                self._state["message"] = "Watching for live Fightcade matches (tap Select/Coin in-game to mark sequences)"
+                self._state["message"] = "Watching for live Fightcade matches"
             return dict(self._state)
 
     def status(self) -> dict[str, Any]:
@@ -863,7 +864,7 @@ class LiveMatchWatcher:
             if self._state["phase"] == "scanning":
                 return {"ok": True, "already_scanning": True, "watcher": dict(self._state)}
             self._state["phase"] = "scanning"
-            self._state["message"] = f"Scanning {quark_id or username or 'latest match'} for Select marks..."
+            self._state["message"] = f"Processing {quark_id or username or 'latest match'}..."
 
         def _worker() -> None:
             try:
@@ -878,7 +879,7 @@ class LiveMatchWatcher:
                     persp = int(resolved["player"])
                     stream_target = resolved["stream_target"]
                 with self._lock:
-                    self._state["message"] = f"Scanning {qid} (P{persp}) for Select marks..."
+                    self._state["message"] = f"Processing {qid} (P{persp})..."
                 res = self._scan_fn(
                     qid,
                     perspective=persp,
@@ -890,14 +891,14 @@ class LiveMatchWatcher:
                     self._scanned_qids.add(qid)
                     self._state["phase"] = "idle"
                     self._state["last_scan"] = res
-                    n = res.get("marks_found", 0)
+                    self._state["last_scan_at"] = datetime.now().isoformat(timespec="seconds")
                     self._state["message"] = (
-                        f"Scanned {qid} (P{persp}): found {n} Select mark(s) in {res.get('elapsed_s', 0)}s"
+                        f"Processed {qid} (P{persp}) in {res.get('elapsed_s', 0)}s"
                     )
             except Exception as exc:  # noqa: BLE001
                 with self._lock:
                     self._state["phase"] = "error"
-                    self._state["message"] = f"Scan failed: {exc}"
+                    self._state["message"] = f"Processing failed: {exc}"
 
         threading.Thread(target=_worker, name="fc-manual-scan", daemon=True).start()
         return {"ok": True, "started": True, "watcher": self.status()}
@@ -935,15 +936,12 @@ class LiveMatchWatcher:
                         self._state["phase"] = "in_match"
                         self._state["active_quark_id"] = first["quark_id"]
                         self._state["active_player"] = first["player"]
-                        self._state["message"] = (
-                            f"In live match {first['quark_id']} (P{first['player']}) — "
-                            "tap Select (Coin) in-game to mark takeover sequences!"
-                        )
+                        self._state["message"] = f"In live match {first['quark_id']} (P{first['player']})"
                 elif not finished and self._state["phase"] == "in_match":
                     self._state["phase"] = "idle"
                     self._state["active_quark_id"] = None
                     self._state["active_player"] = None
-                    self._state["message"] = "Watching for live Fightcade matches (tap Select/Coin in-game to mark sequences)"
+                    self._state["message"] = "Watching for live Fightcade matches"
 
         return finished
 
@@ -955,14 +953,14 @@ class LiveMatchWatcher:
             self._state["phase"] = "waiting_replay"
             self._state["active_quark_id"] = qid
             self._state["active_player"] = persp
-            self._state["message"] = f"Match {qid} finished — waiting for Fightcade replay..."
+            self._state["message"] = f"Match {qid} finished. Waiting for Fightcade replay..."
 
         if self.post_exit_delay > 0 and self._stop_evt.wait(self.post_exit_delay):
             return
 
         with self._lock:
             self._state["phase"] = "scanning"
-            self._state["message"] = f"Scanning finished match {qid} (P{persp}) for Select marks..."
+            self._state["message"] = f"Processing {qid} (P{persp})..."
         try:
             import inspect
 
@@ -976,15 +974,14 @@ class LiveMatchWatcher:
             except (TypeError, ValueError):
                 pass
             res = self._scan_fn(qid, **scan_kwargs)
-            print(f"[watcher] Auto-scanned {qid} (P{persp}): {res['marks_found']} mark(s) in {res['elapsed_s']}s")
+            print(f"[watcher] Processed {qid} (P{persp}) in {res.get('elapsed_s', 0)}s")
             with self._lock:
                 self._state["phase"] = "idle"
                 self._state["active_quark_id"] = None
                 self._state["active_player"] = None
                 self._state["last_scan"] = res
-                self._state["message"] = (
-                    f"Auto-scanned {qid} (P{persp}): queued {res['marks_found']} Select mark(s)!"
-                )
+                self._state["last_scan_at"] = datetime.now().isoformat(timespec="seconds")
+                self._state["message"] = f"Processed {qid} (P{persp}) in {res.get('elapsed_s', 0)}s"
             if self._on_match_scanned is not None:
                 try:
                     self._on_match_scanned(qid, persp)
