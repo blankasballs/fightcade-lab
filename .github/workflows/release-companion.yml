@@ -34,23 +34,23 @@ jobs:
       - name: Verify Companion version matches release tag
         shell: pwsh
         run: |
-          python -c "
+          @'
           import os, re
           from pathlib import Path
           from fightcade_analysis.version import COMPANION_VERSION, parse_semver
 
           parse_semver(COMPANION_VERSION)
-          pyp = Path('pyproject.toml').read_text(encoding='utf-8')
-          m = re.search(r'^version\s*=\s*\"([^\"]+)\"', pyp, re.MULTILINE)
-          assert m and m.group(1) == COMPANION_VERSION, f'pyproject.toml ({m and m.group(1)}) != COMPANION_VERSION ({COMPANION_VERSION})'
+          pyp = Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', pyp, re.MULTILINE)
+          assert m and m.group(1) == COMPANION_VERSION, f"pyproject.toml ({m and m.group(1)}) != COMPANION_VERSION ({COMPANION_VERSION})"
 
-          ref_type = os.environ.get('GITHUB_REF_TYPE', '')
-          ref_name = os.environ.get('GITHUB_REF_NAME', '')
-          if ref_type == 'tag' and ref_name.startswith('v'):
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_type == "tag" and ref_name.startswith("v"):
               tag_ver = ref_name[1:]
-              assert tag_ver == COMPANION_VERSION, f'Tag {ref_name} does not match COMPANION_VERSION={COMPANION_VERSION}! Bump version.py and pyproject.toml before tagging.'
-          print(f'Version check passed: COMPANION_VERSION={COMPANION_VERSION}')
-          "
+              assert tag_ver == COMPANION_VERSION, f"Tag {ref_name} does not match COMPANION_VERSION={COMPANION_VERSION}! Bump version.py and pyproject.toml before tagging."
+          print(f"Version check passed: COMPANION_VERSION={COMPANION_VERSION}")
+          '@ | python -
 
       - name: Run Companion unit test suite (including frozen-import isolation & safety checks)
         run: |
