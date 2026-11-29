@@ -765,9 +765,13 @@ function renderWatchSidePanel() {
     ? `<button type="button" class="sm ghost watch-note-edit-btn" data-tip="Edit note and tags in place" onclick="startWatchNoteEdit()">Edit</button>`
     : "";
 
+  const parentQuoteHtml = (isResp && typeof renderParentQuoteBarHtml === "function")
+    ? renderParentQuoteBarHtml(it)
+    : "";
   const noteAreaHtml = (editTarget && state.watchEditingNote)
     ? `
       <div class="watch-inline-editor">
+        ${parentQuoteHtml}
         <textarea id="watchInlineNoteText"
                   class="inline-note-textarea"
                   placeholder="Write your note, counterplay, or takeaway..."
@@ -780,7 +784,7 @@ function renderWatchSidePanel() {
         </div>
       </div>
     `
-    : `<div class="note-body ${displayNote ? "" : "is-placeholder"}" style="margin:0; font-size:13.5px;">${esc(displayNote || "No written note for this clip yet.")}</div>`;
+    : `${parentQuoteHtml}<div class="note-body ${displayNote ? "" : "is-placeholder"}" style="margin:0; font-size:13.5px;">${esc(displayNote || "No written note for this clip yet.")}</div>`;
 
   const alreadyInSameMatchStudio = Boolean(
     state.activeView === "studio" &&
@@ -790,11 +794,17 @@ function renderWatchSidePanel() {
   );
   const openStudioBtn = (it.source !== "pro_clip" && it.quark_id && !alreadyInSameMatchStudio)
     ? `<button class="sm primary" onclick="openWatchItemInStudio()">Open in Studio →</button>` : "";
-  const canShareWatch = Boolean(it.source !== "pro_clip" && (isResp ? (it.video_url || it.response_clip_url) : (it.quark_id && it.round_id)));
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  const hasLiveShare = Boolean(it.cloud_visibility === "unlisted" && it.cloud_share_url);
+  const canShareWatch = Boolean(
+    (localWorkbench || hasLiveShare) &&
+    it.source !== "pro_clip" &&
+    (isResp ? (it.video_url || it.response_clip_url) : (it.quark_id && it.round_id))
+  );
   const shareBtn = canShareWatch
     ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareActiveWatchItem()">↗ Share Moment</button>` : "";
-  const sharedPill = (it.cloud_visibility === "unlisted" && it.cloud_share_url)
-    ? `<span class="pill shared-pill" data-tip="Active unlisted share link — click to copy or manage" onclick="shareActiveWatchItem()">🔗 Shared</span>` : "";
+  const sharedPill = hasLiveShare
+    ? `<span class="pill shared-pill" data-tip="Active unlisted share link · click to copy or manage" onclick="shareActiveWatchItem()">🔗 Shared</span>` : "";
   const pracBtn = canTakeoverNow()
     ? `<button class="sm amber practice-btn" data-tip="Launch Replay Takeover in FBNeo for this clip" onclick="launchPlaylistItemTakeover(${escJsAttr(pl.id)}, ${state.watchIndex}, this)">▶ Practice</button>` : "";
 

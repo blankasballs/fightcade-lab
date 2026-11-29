@@ -600,7 +600,10 @@ console.log(JSON.stringify(out));
     # Signed-in mobile + has_companion=true
     assert "Looking for your replays?" in mob["matchesWithComp"]
     assert "Windows Companion linked on your PC" in mob["matchesWithComp"]
-    assert "Status menu -&gt; Mobile Replay Sync" in mob["matchesWithComp"]
+    assert "top-right status pill" in mob["matchesWithComp"]
+    assert "Mobile Replay Sync" in mob["matchesWithComp"]
+    assert "Status menu" not in mob["matchesWithComp"]
+    assert "desktop app" not in mob["matchesWithComp"]
     assert "Download Windows Companion" not in mob["matchesWithComp"]
     assert "Looking for your replays? Set up Mobile Sync →" in mob["homeWithComp"]
     assert "Download Windows Companion" not in mob["homeWithComp"]

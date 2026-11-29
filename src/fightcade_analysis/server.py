@@ -226,6 +226,7 @@ _CROSS_ORIGIN_POST_EXACT = frozenset(
         "/api/focus-goals",
         "/api/playlists",
         "/api/queue/status",
+        "/api/queue/scan",
         "/api/takeover",
         "/api/share/prepare",
         "/api/share/publish",
@@ -452,6 +453,7 @@ def compute_capabilities(
         "send_diagnostics": is_diagnostics_enabled(data_root),
         "byoc": {
             "connected": bool(byoc_st.get("connected", False)),
+            "mode": str(byoc_st.get("mode") or ("local" if byoc_st.get("connected") else "none")),
             "setup_dashboard_url": byoc_st.get("setup_dashboard_url"),
             "bucket_name": byoc_st.get("bucket_name"),
             "account_id_masked": byoc_st.get("account_id_masked"),
@@ -468,6 +470,27 @@ def compute_capabilities(
         "disk_cache": disk_cache,
         "environment": env_info,
     }
+
+
+def _attach_parent_notes_to_annotations(anns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    lookup: dict[str, dict[str, Any]] = {}
+    for a in anns:
+        aid = str(a.get("id") or "").strip()
+        if aid:
+            lookup[aid] = a
+        cmid = str(a.get("cloud_moment_id") or "").strip()
+        if cmid:
+            lookup[cmid] = a
+    out: list[dict[str, Any]] = []
+    for a in anns:
+        item = dict(a)
+        is_resp = str(item.get("source") or "").lower() == "takeover_response" or bool(item.get("response_clip_url"))
+        if is_resp:
+            pid = str(item.get("parent_moment_id") or "").strip()
+            parent = lookup.get(pid) if pid else None
+            item["parent_note"] = str((parent or {}).get("note") or "")
+        out.append(item)
+    return out
 
 
 def _select_marks_for_replay(qid: str, data_root: Path) -> list[dict[str, Any]]:
@@ -757,11 +780,17 @@ def make_handler(
             except Exception:  # noqa: BLE001
                 pass
 
+        def _send_auth_error(self, auth_status: HTTPStatus, auth_err: str) -> None:
+            body: dict[str, Any] = {"ok": False, "error": auth_err}
+            if auth_status == HTTPStatus.UNAUTHORIZED:
+                body["code"] = "companion_token_invalid"
+            self._send_json(auth_status, body, close_conn=True)
+
         def _read_json_body(self, *, req_path: str = "", method: str = "POST") -> dict[str, Any] | None:
             auth_ok, auth_status, auth_err = self._is_authorized_workbench_request(method, req_path)
             if not auth_ok:
                 self._drain_small_body()
-                self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
+                self._send_auth_error(auth_status, auth_err)
                 return None
 
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -915,7 +944,7 @@ def make_handler(
             if not self._is_same_origin() and req_path not in _PUBLIC_CROSS_ORIGIN_GET_PATHS:
                 auth_ok, auth_status, auth_err = self._is_authorized_workbench_request("GET", req_path)
                 if not auth_ok:
-                    self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
+                    self._send_auth_error(auth_status, auth_err)
                     return
 
             # Unified Fightcade Lab App Shell at `/` (with `/review` & `/mobile` seamless aliases)
@@ -1270,7 +1299,7 @@ def make_handler(
                     {
                         "ok": True,
                         "manifest": mf_doc,
-                        "annotations": list_annotations(data_root, quark_id=qid),
+                        "annotations": _attach_parent_notes_to_annotations(list_annotations(data_root, quark_id=qid)),
                         "select_marks": [],
                         "set_note": get_set_note(qid, data_dir=data_root),
                     },
@@ -1297,7 +1326,9 @@ def make_handler(
                     HTTPStatus.OK,
                     {
                         "ok": True,
-                        "annotations": list_annotations(data_root, quark_id=qid, round_id=rid),
+                        "annotations": _attach_parent_notes_to_annotations(
+                            list_annotations(data_root, quark_id=qid, round_id=rid)
+                        ),
                     },
                 )
                 return
@@ -1504,13 +1535,6 @@ def make_handler(
 
             if req_path == "/api/onboarding":
                 action = str(payload.get("action") or "save").strip().lower()
-                if action in ("register_uri", "install_fast_fbneo", "install_ffmpeg"):
-                    if not self._is_same_origin():
-                        self._send_json(
-                            HTTPStatus.FORBIDDEN,
-                            {"ok": False, "error": f"Onboarding action '{action}' must be invoked locally"},
-                        )
-                        return
                 if action == "register_uri":
                     res = register_uri_scheme()
                     self._send_json(HTTPStatus.OK, {"ok": bool(res.get("ok")), "uri": res, "onboarding": get_onboarding_status(data_root)})
@@ -2245,7 +2269,7 @@ def make_handler(
             req_path = unquote(urlsplit(self.path).path)
             auth_ok, auth_status, auth_err = self._is_authorized_workbench_request("DELETE", req_path)
             if not auth_ok:
-                self._send_json(auth_status, {"ok": False, "error": auth_err}, close_conn=True)
+                self._send_auth_error(auth_status, auth_err)
                 return
             if req_path == "/api/byoc/config":
                 qs = parse_qs(urlsplit(self.path).query)

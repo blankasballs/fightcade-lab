@@ -2242,6 +2242,9 @@ function _renderStudioInlineEditorHtml(item, opts = {}) {
   const placeholder = isResp
     ? "Describe this labbed counterplay, spacing, or timing..."
     : "What happened here? What should you try instead?";
+  const parentQuoteHtml = (isResp && typeof renderParentQuoteBarHtml === "function")
+    ? renderParentQuoteBarHtml(item)
+    : "";
   const showLoopPill = !isResp && !isSelectMark && hasActiveLoopRange();
   const loopTxt = showLoopPill ? _studioInlineLoopPillText() : "";
   const loopTip = showLoopPill
@@ -2249,6 +2252,7 @@ function _renderStudioInlineEditorHtml(item, opts = {}) {
     : "Drag loop handles on the timeline to adjust this moment's range";
   return `
     <div class="inline-studio-editor">
+      ${parentQuoteHtml}
       <textarea id="studioInlineNoteText"
                 class="inline-note-textarea"
                 placeholder="${esc(placeholder)}"
@@ -2678,6 +2682,7 @@ function openMomentViewer(id, sourceHint = "") {
       end_gf: Number(item.end_gf || 0),
       anchor_gf: Number(item.anchor_gf || item.start_gf || 0),
       parent_moment_id: item.parent_moment_id || "",
+      parent_note: item.parent_note || "",
       kind: item.kind || "response",
       note: item.note || "",
       tags: item.tags || [],
@@ -3041,14 +3046,21 @@ function _renderStudioResponseCardHtml(resp, mf, curR, isNested = false) {
   const respItemPayload = _buildMomentPlaylistItem(resp, mf, rRound || curR, resp.note || "Labbed Answer", getDisplayTagsForItem(resp), "takeover_response");
   const pickerHtml = _renderSavedMomentPickerHtml(respItemPayload);
   const cardCls = `${isNested ? "response-card" : "note-item is-response"}${isEditing ? " is-editing" : ""}`;
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  const hasLiveShare = Boolean(resp.cloud_visibility === "unlisted" && resp.cloud_share_url);
+  const canShareResp = Boolean(resp.response_clip_url && (localWorkbench || hasLiveShare));
+  const standaloneQuoteHtml = (!isEditing && !isNested && typeof renderParentQuoteBarHtml === "function")
+    ? renderParentQuoteBarHtml(resp)
+    : "";
   const bodyAndActionsHtml = isEditing
     ? _renderStudioInlineEditorHtml(resp, { isResp: true, isSelectMark: false })
     : `
+      ${standaloneQuoteHtml}
       ${resp.note ? `<div class="note-body ${kindCls}">${esc(resp.note)}</div>` : ""}
       <div class="row" style="gap:5px; margin-top:6px;">
         ${openViewerBtn}
         ${pracBtn}
-        ${resp.response_clip_url ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareStudioMoment(${escJsAttr(resp.id)}, 'takeover_response')">↗ Share Moment</button>` : ""}
+        ${canShareResp ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareStudioMoment(${escJsAttr(resp.id)}, 'takeover_response')">↗ Share Moment</button>` : ""}
         <button class="sm" data-tip="Edit note and tags in place" onclick="startStudioInlineEdit(${escJsAttr(resp.id)}, 'takeover_response')">Edit</button>
         <button class="sm danger" data-tip="Delete this labbed answer and its local clip files" aria-label="Delete labbed answer" onclick="removeNote(${escJsAttr(resp.id)})">✕</button>
       </div>
@@ -3156,6 +3168,7 @@ function renderNotesList() {
           : "";
         const selItemPayload = _buildMomentPlaylistItem(a, mf, aRound || r, needs ? "Bookmark" : (a.note || ""), displayTags, "select_mark");
         const pickerHtml = _renderSavedMomentPickerHtml(selItemPayload);
+        const canShareSel = Boolean(aRound && aRound.video_url && ((typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode()) || (a.cloud_visibility === "unlisted" && a.cloud_share_url)));
         const bodyAndActionsHtml = isEditing
           ? _renderStudioInlineEditorHtml(a, { isResp: false, isSelectMark: true })
           : `
@@ -3163,7 +3176,7 @@ function renderNotesList() {
             <div class="row" style="gap:5px;">
               ${openViewerBtn}
               ${pracBtn}
-              ${(aRound && aRound.video_url) ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'select_mark')">↗ Share Moment</button>` : ""}
+              ${canShareSel ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'select_mark')">↗ Share Moment</button>` : ""}
               <button class="sm ${openViewerBtn ? "" : "primary"}" data-tip="Annotate this bookmark in place" onclick="startStudioInlineEdit(${escJsAttr(a.id)}, 'select_mark')">${needs ? "Add Note" : "Edit"}</button>
               <button class="sm ghost" data-tip="Dismiss this bookmark" onclick="dismissSelectMarkInStudio(${escJsAttr(a.id)})">Dismiss</button>
             </div>
@@ -3208,6 +3221,7 @@ function renderNotesList() {
         : "";
       const annItemPayload = _buildMomentPlaylistItem(a, mf, aRound || r, a.note || displayTags[0] || "Moment", displayTags, "annotation");
       const pickerHtml = _renderSavedMomentPickerHtml(annItemPayload);
+      const canShareAnn = Boolean(aRound && aRound.video_url && ((typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode()) || (a.cloud_visibility === "unlisted" && a.cloud_share_url)));
       const bodyAndActionsHtml = isEditing
         ? _renderStudioInlineEditorHtml(a, { isResp: false, isSelectMark: false })
         : `
@@ -3215,7 +3229,7 @@ function renderNotesList() {
           <div class="row" style="gap:5px; margin-top:6px;">
             ${openViewerBtn}
             ${pracBtn}
-            ${(aRound && aRound.video_url) ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'annotation')">↗ Share Moment</button>` : ""}
+            ${canShareAnn ? `<button class="sm" data-tip="Share a revocable link or download MP4" onclick="shareStudioMoment(${escJsAttr(a.id)}, 'annotation')">↗ Share Moment</button>` : ""}
             <button class="sm" data-tip="Edit this moment note in place" onclick="startStudioInlineEdit(${escJsAttr(a.id)}, 'annotation')">Edit</button>
             <button class="sm danger" data-tip="Delete this moment note" aria-label="Delete moment note" onclick="removeNote(${escJsAttr(a.id)})">✕</button>
           </div>

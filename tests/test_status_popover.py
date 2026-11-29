@@ -276,12 +276,14 @@ def test_hosted_mode_popover_and_pill_labels():
         updateStatusPillUi();
         const hostedOfflinePill = __elems.statusPillText.textContent;
         const hostedOfflineHtml = buildStatusPopoverHtml();
+        const hostedOfflineHasOfflineCls = __elems.btnStatusPill.classList.contains("offline");
 
-        // Hosted connected
-        state.capabilities = { mode: "hosted_web", companion_paired: true, can_takeover: true };
+        // Hosted mobile_cloud (never shows Companion Offline or Windows download buttons)
+        isMobileDevice = () => true;
         updateStatusPillUi();
-        const hostedConnectedPill = __elems.statusPillText.textContent;
-        const hostedConnectedHtml = buildStatusPopoverHtml();
+        const mobilePill = __elems.statusPillText.textContent;
+        const mobilePopHtml = buildStatusPopoverHtml();
+        isMobileDevice = () => false;
 
         // Local pill states
         state.capabilities = {
@@ -299,40 +301,48 @@ def test_hosted_mode_popover_and_pill_labels():
         return {
           hostedOfflinePill,
           hostedOfflineHtml,
-          hostedConnectedPill,
-          hostedConnectedHtml,
+          hostedOfflineHasOfflineCls,
+          mobilePill,
+          mobilePopHtml,
           pErr: pillFor({ phase: "error" }),
           pSetup: pillFor({ phase: "idle" }, [], { fbneo_found: false, rom_found: true }),
+          pPaused: pillFor({ phase: "paused", paused: true, running: true }),
           pMatch: pillFor({ phase: "in_match", running: true }),
           pScan: pillFor({ phase: "scanning", running: true }),
           pRender: pillFor({ phase: "idle", running: true }, [{ state: "running", progress_done: 2, progress_total: 4 }]),
           pWork: pillFor({ phase: "idle", running: true }, [{ state: "queued", progress_done: 0, progress_total: 0 }]),
           pWatch: pillFor({ phase: "idle", running: true }),
-          pReady: pillFor({ phase: "idle", running: false }),
+          pEnabledWatch: pillFor({ phase: "idle", running: false, enabled: true }),
+          pReady: pillFor({ phase: "idle", running: false, enabled: false }),
         };
         """
     )
 
     assert res["hostedOfflinePill"] == "Companion Offline"
+    assert res["hostedOfflineHasOfflineCls"] is True
     assert "○ Offline" in res["hostedOfflineHtml"]
     assert "Open Setup Guide →" in res["hostedOfflineHtml"]
+    assert "Check Again" in res["hostedOfflineHtml"]
     assert "Replay Storage" not in res["hostedOfflineHtml"]
     assert "Local Replay Cache" not in res["hostedOfflineHtml"]
     assert "Setup &amp; Diagnostics" in res["hostedOfflineHtml"]
     assert "Automatic error reports" not in res["hostedOfflineHtml"]  # collapsed by default
 
-    assert res["hostedConnectedPill"] == "Companion Ready"
-    assert "● Connected" in res["hostedConnectedHtml"]
-    assert "Paired with your local Windows Companion" in res["hostedConnectedHtml"]
-    assert "Replay Storage" not in res["hostedConnectedHtml"]
+    assert res["mobilePill"] == "Mobile"
+    assert "Mobile Mode" in res["mobilePopHtml"]
+    assert "Companion Offline" not in res["mobilePopHtml"]
+    assert "Download Companion" not in res["mobilePopHtml"]
+    assert "Setup &amp; Diagnostics" in res["mobilePopHtml"]
 
     assert res["pErr"] == "Attention"
     assert res["pSetup"] == "Needs Setup"
+    assert res["pPaused"] == "Paused"
     assert res["pMatch"] == "In Match"
     assert res["pScan"] == "Processing..."
     assert res["pRender"] == "Rendering 2/4"
     assert res["pWork"] == "Working..."
     assert res["pWatch"] == "Watching"
+    assert res["pEnabledWatch"] == "Watching"
     assert res["pReady"] == "Companion Ready"
 
 

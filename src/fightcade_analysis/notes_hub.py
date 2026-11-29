@@ -284,7 +284,17 @@ def list_collated_notes(
     seen_ids: set[str] = set()
 
     # 1. Moment Annotations (annotations.jsonl)
-    for ann in list_annotations(data_root):
+    all_anns = list_annotations(data_root)
+    ann_lookup: dict[str, dict[str, Any]] = {}
+    for a in all_anns:
+        aid = str(a.get("id") or "").strip()
+        if aid:
+            ann_lookup[aid] = a
+        cmid = str(a.get("cloud_moment_id") or "").strip()
+        if cmid:
+            ann_lookup[cmid] = a
+
+    for ann in all_anns:
         ann_id = str(ann.get("id") or "")
         qid = str(ann.get("quark_id") or "")
         if not ann_id or not qid:
@@ -314,6 +324,8 @@ def list_collated_notes(
         resp_ov_url = str(ann.get("response_overlay_url") or "").strip() or None
         is_response_clip = (ann_source == "takeover_response") or bool(resp_clip_url)
         parent_moment_id = str(ann.get("parent_moment_id") or "").strip() or None
+        parent_rec = ann_lookup.get(parent_moment_id) if (is_response_clip and parent_moment_id) else None
+        parent_note = str((parent_rec or {}).get("note") or "") if is_response_clip else ""
 
         if is_response_clip and resp_clip_url:
             resp_rel = resp_clip_url.lstrip("/")
@@ -361,6 +373,7 @@ def list_collated_notes(
                 "entry_type": "moment",
                 "kind": str(ann.get("kind") or ("response" if is_response_clip else "note")),
                 "parent_moment_id": parent_moment_id,
+                "parent_note": parent_note,
                 "is_response_clip": is_response_clip,
                 "response_clip_url": resp_clip_url,
                 "response_overlay_url": resp_ov_url,

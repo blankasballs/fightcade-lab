@@ -26,7 +26,7 @@ from fightcade_analysis.annotations import (
     set_notes_jsonl_path,
 )
 from fightcade_analysis.clip_renderer import DEFAULT_DATA_DIR
-from fightcade_analysis.companion_bridge import get_cloud_base_url, get_cloud_token
+from fightcade_analysis.companion_bridge import clear_cloud_token, get_cloud_base_url, get_cloud_token
 from fightcade_analysis.fetch_replays import DEFAULT_UA
 from fightcade_analysis.match_catalog import detect_default_username
 from fightcade_analysis.playlists import (
@@ -413,6 +413,8 @@ def sync_metadata_with_cloud(
             res_data = {"ok": False, "error": f"HTTP {status}"}
         if status >= 400 or not isinstance(res_data, dict) or res_data.get("ok") is False:
             err_text = str((res_data or {}).get("error") or f"Sync failed (HTTP {status})")
+            if status == 401:
+                clear_cloud_token(data_root)
             if status >= 500:
                 try:
                     from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report

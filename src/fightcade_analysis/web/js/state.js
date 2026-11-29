@@ -1328,14 +1328,190 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
   });
 }
 
-function _handleCompanionDisconnect() {
-  if (!isHostedMode() || !state.companionConnected) return;
+function mergeCapabilities(patch) {
+  if (!patch || typeof patch !== "object") return state.capabilities;
+  state.capabilities = {
+    ...state.capabilities,
+    ...patch,
+    mode: isHostedMode() ? APP_MODE : (patch.mode || state.capabilities.mode || APP_MODE),
+  };
+  return state.capabilities;
+}
+
+function _isLocalSetupMissingState(caps) {
+  const env = caps && caps.environment;
+  if (!env || typeof env !== "object") return false;
+  if (!("fbneo_found" in env) && !("rom_found" in env) && !("ffmpeg_found" in env)) return false;
+  return !env.fbneo_found || !env.rom_found || env.ffmpeg_found === false;
+}
+
+function getCompanionLinkState() {
+  const caps = state.capabilities || {};
+  const isLocal = isLocalWorkbenchActive() || caps.mode === "local_companion";
+  if (isLocal) {
+    const w = state.watcher || {};
+    const phase = String(w.phase || "idle");
+    const activeJobs = (state.jobs || []).filter(j => j && ["queued", "running", "paused"].includes(j.state));
+    if (phase === "error") return "bound_error";
+    if (_isLocalSetupMissingState(caps)) return "bound_needs_setup";
+    if (isHostedMode() && caps.mode !== "local_companion" && !caps.has_cloud_token) return "bound_cloud_unlinked";
+    if (w.paused || phase === "paused") return "bound_paused";
+    if (activeJobs.length > 0 || ["in_match", "waiting_replay", "scanning"].includes(phase)) return "bound_busy";
+    return "bound_healthy";
+  }
+  if (isHostedMode() && isMobileDevice()) {
+    return "mobile_cloud";
+  }
+  if (isHostedMode() && (!state.auth || !state.auth.authenticated)) {
+    return "signed_out";
+  }
+  if (state.companionOutdated) return "outdated";
+  if (state.companionAccountMismatch) return "mismatch";
+  if (state.companionTokenStale) return "stale_token";
+  const reachable = Boolean(state.companionBridge && state.companionBridge.reachable);
+  if (reachable) return "reachable_unbound";
+  const hasCompanion = Boolean(
+    (state.auth && state.auth.has_companion) ||
+    (state.auth && state.auth.user && state.auth.user.has_companion) ||
+    (state.homeData && state.homeData.has_companion)
+  );
+  return hasCompanion ? "offline_linked" : "offline_new";
+}
+
+function renderParentQuoteBarHtml(item, opts = {}) {
+  let rawNote = String((item && item.parent_note) || (opts && opts.parentNote) || "").trim();
+  if (!rawNote && item && item.parent_moment_id) {
+    const pid = String(item.parent_moment_id);
+    const pool = [
+      ...(Array.isArray(state.annotations) ? state.annotations : []),
+      ...(Array.isArray(state.hubNotes) ? state.hubNotes : []),
+    ];
+    const parent = pool.find(p => p && (String(p.id || "") === pid || String(p.cloud_moment_id || "") === pid));
+    if (parent && parent.note) {
+      rawNote = String(parent.note).trim();
+    }
+  }
+  if (!rawNote) return "";
+  const compact = rawNote.replace(/\s+/g, " ");
+  return `
+    <div class="parent-quote-bar" title="${esc(compact)}">
+      <span class="parent-quote-bar-arrow" aria-hidden="true">↳</span>
+      <span class="parent-quote-bar-text">"${esc(compact)}"</span>
+    </div>
+  `;
+}
+
+function _closeLocalOnlyModalsOnTeardown() {
+  if (state.byocModal && typeof closeByocModal === "function") {
+    try { closeByocModal({ fromPopstate: true }); } catch (_) {}
+  }
+  if (state.shareModal && typeof closeShareBundleModal === "function") {
+    try { closeShareBundleModal({ fromPopstate: true }); } catch (_) {}
+  }
+  if (typeof document !== "undefined") {
+    const watchVid = document.getElementById("watchVideo");
+    const src = watchVid ? String(watchVid.currentSrc || watchVid.src || "") : "";
+    if (src.startsWith("blob:") && typeof closeWatchModal === "function") {
+      try { closeWatchModal({ fromPopstate: true }); } catch (_) {}
+    }
+  }
+}
+
+function resetCompanionBindingState({ keepStaleFlag = false, keepReachable = false } = {}) {
+  if (state.pollTimer) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+  }
+  state.jobs = [];
+  if (typeof document !== "undefined") {
+    const jb = document.getElementById("jobBanner");
+    if (jb) jb.classList.remove("show");
+  }
+  state.watcher = {};
   state.companionConnected = false;
   state.companionAccountMismatch = false;
-  state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
-  state.capabilities.can_takeover = false;
-  state.capabilities.companion_paired = false;
+  if (!keepStaleFlag) state.companionTokenStale = false;
+  if (!keepReachable) {
+    state.companionVersion = null;
+    state.companionOutdated = false;
+    state.companionUpdateAvailable = false;
+    state.companionUriRegistered = true;
+    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
+  } else {
+    state.companionBridge = {
+      connected: false,
+      reachable: true,
+      install_id: (state.companionBridge && state.companionBridge.install_id) || null,
+      cloud_user_id: (state.companionBridge && state.companionBridge.cloud_user_id) || null,
+    };
+  }
+  mergeCapabilities({
+    can_takeover: false,
+    interactive_desktop: false,
+    can_render: false,
+    can_generate_overlays: false,
+    has_cloud_token: false,
+    companion_paired: false,
+    byoc: { connected: false, mode: "none" },
+    disk_cache: { total_bytes: 0, total_gb: 0, match_count: 0, protected_count: 0, cap_gb: 5.0 },
+    environment: null,
+  });
   revokeAllMediaBlobs();
+  _closeLocalOnlyModalsOnTeardown();
+}
+
+function resetSessionState() {
+  setCompanionToken("");
+  resetCompanionBindingState({ keepStaleFlag: false, keepReachable: false });
+  _clearLocalSessionUserState();
+  state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };
+  state.hostedByocConnected = false;
+  state.hubLoaded = false;
+  state.hubNotes = [];
+  state.hubCounts = {};
+  state.hubAvailableChars = { self: [], opp: [] };
+  state.playlists = [];
+  state.focusGoals = [];
+  state.graduatedGoals = [];
+  state.matches = [];
+  state.counts = {};
+  if (state.activeView === "studio" && typeof navigateTo === "function") {
+    navigateTo("home");
+  }
+}
+
+async function disconnectCompanionFromUi() {
+  if (!confirm("Disconnect this PC's Fightcade Lab Companion from your account?")) return;
+  try {
+    if (isLocalWorkbenchActive()) {
+      await companionApi("/api/companion/unpair", { method: "POST", body: JSON.stringify({}) }).catch(() => {});
+    }
+    if (isHostedMode() && state.auth && state.auth.authenticated) {
+      const revRes = await api("/api/auth/companion-token/revoke", {
+        method: "POST",
+        cloudOnly: true,
+        body: JSON.stringify({ all: true }),
+      }).catch(() => null);
+      if (state.auth && revRes && typeof revRes.has_companion === "boolean") {
+        state.auth.has_companion = revRes.has_companion;
+      } else if (state.auth) {
+        state.auth.has_companion = false;
+      }
+    }
+  } finally {
+    setCompanionToken("");
+    resetCompanionBindingState({ keepStaleFlag: false, keepReachable: Boolean(state.companionBridge && state.companionBridge.reachable) });
+    syncModeAndStatusChrome();
+    if (state.activeView === "home" && typeof loadHomeWorkbench === "function") loadHomeWorkbench();
+    else if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
+    else if (state.activeView === "notes" && typeof loadHubNotes === "function") loadHubNotes(true);
+    toast("Desktop Companion disconnected.");
+  }
+}
+
+function _handleCompanionDisconnect() {
+  if (!isHostedMode() || !state.companionConnected) return;
+  resetCompanionBindingState({ keepStaleFlag: false, keepReachable: false });
   syncModeAndStatusChrome();
   toast("Local Companion disconnected. Showing cloud view.");
   if (state.activeView === "home" && typeof loadHomeWorkbench === "function") {
@@ -1409,20 +1585,21 @@ async function companionApi(url, opts = {}) {
       !String(url || "").startsWith("/api/companion/ping") &&
       !String(url || "").startsWith("/api/companion/pair")
     ) {
-      setCompanionToken("");
-      state.companionTokenStale = true;
-      state.companionConnected = false;
-      state.companionBridge = {
-        connected: false,
-        reachable: true,
-        install_id: (state.companionBridge && state.companionBridge.install_id) || null,
-        cloud_user_id: (state.companionBridge && state.companionBridge.cloud_user_id) || null,
-      };
-      if (state.capabilities) state.capabilities.can_takeover = false;
-      revokeAllMediaBlobs();
-      syncModeAndStatusChrome();
-      if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
-      toast("Companion pairing expired. Reconnect to restore local access.");
+      if (data.code === "cloud_not_connected") {
+        // Upstream Cloud Bearer token expired/missing: keep local Companion session intact!
+        if (state.capabilities) state.capabilities.has_cloud_token = false;
+        syncModeAndStatusChrome();
+        if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+        toast("Cloud account needs reconnecting. Open the status menu to reconnect.");
+      } else {
+        setCompanionToken("");
+        state.companionTokenStale = true;
+        resetCompanionBindingState({ keepStaleFlag: true, keepReachable: true });
+        syncModeAndStatusChrome();
+        if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+        if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
+        toast("Companion pairing expired. Reconnect to restore local access.");
+      }
     }
     if (cleanPath && cleanPath !== "/api/diagnostics/send") {
       recordDiagEvent("companion_api_error", `${cleanPath} HTTP ${res.status}`);
@@ -1666,7 +1843,22 @@ async function triggerCompanionUpdateNow() {
   }
 }
 
+let _probeInFlightPromise = null;
+
 async function probeLocalCompanion({ forceHydrate = false } = {}) {
+  if (_probeInFlightPromise && !forceHydrate) {
+    return _probeInFlightPromise;
+  }
+  const run = _probeLocalCompanionImpl({ forceHydrate });
+  _probeInFlightPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (_probeInFlightPromise === run) _probeInFlightPromise = null;
+  }
+}
+
+async function _probeLocalCompanionImpl({ forceHydrate = false } = {}) {
   if (!isHostedMode()) return false;
   if (isMobileDevice()) {
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
@@ -1693,6 +1885,7 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     return false;
   }
   const wasBound = isCompanionBound();
+  const wasReachable = Boolean(state.companionBridge && state.companionBridge.reachable);
   try {
     const res = await companionApi("/api/companion/ping");
     const myUid = (state.auth.user && state.auth.user.user_id) ? String(state.auth.user.user_id) : "";
@@ -1738,6 +1931,7 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
       state.capabilities.can_takeover = false;
       syncModeAndStatusChrome();
       if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+      if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
       return false;
     }
 
@@ -1745,12 +1939,7 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     if (res.ok && tok && res.token_valid) {
       try {
         const localCaps = await companionApi("/api/capabilities");
-        state.capabilities = {
-          ...state.capabilities,
-          ...localCaps,
-          mode: APP_MODE,
-          companion_paired: true,
-        };
+        mergeCapabilities({ ...localCaps, companion_paired: true });
         if (localCaps.owner && !state.username) {
           state.username = localCaps.owner;
         }
@@ -1770,6 +1959,13 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
           if (typeof loadHubNotes === "function") loadHubNotes(true);
           if (state.activeView === "home" && typeof loadHomeWorkbench === "function") loadHomeWorkbench();
           else if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
+          else if (state.activeView === "studio" && typeof renderStudioView === "function") renderStudioView();
+          else if (state.activeView === "shared_moment" && typeof renderSharedMomentView === "function") renderSharedMomentView();
+          else if (state.activeView === "shared_playlist" && typeof renderSharedPlaylistView === "function") renderSharedPlaylistView();
+          if (typeof renderWatchModal === "function" && typeof document !== "undefined") {
+            const wm = document.getElementById("watchModal");
+            if (wm && !wm.classList.contains("hidden")) renderWatchModal();
+          }
           if (typeof pollJobs === "function") pollJobs();
           if (typeof checkForNewTakeoverResponses === "function") checkForNewTakeoverResponses(true);
         }
@@ -1789,6 +1985,7 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
         state.capabilities.can_takeover = false;
         syncModeAndStatusChrome();
         if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+        if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
         return false;
       }
     }
@@ -1809,6 +2006,7 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     state.capabilities.can_takeover = false;
     syncModeAndStatusChrome();
     if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+    if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
     return false;
   } catch (_) {
     if (wasBound) {
@@ -1818,12 +2016,17 @@ async function probeLocalCompanion({ forceHydrate = false } = {}) {
     state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
     state.companionConnected = false;
     state.companionAccountMismatch = false;
+    state.companionTokenStale = false;
     state.companionVersion = null;
     state.companionOutdated = false;
     state.companionUpdateAvailable = false;
     state.companionUriRegistered = true;
     state.capabilities.can_takeover = false;
     syncModeAndStatusChrome();
+    if (wasReachable) {
+      if (state.activeView === "home" && typeof renderHomeWorkbench === "function") renderHomeWorkbench();
+      if (state.activeView === "matches" && typeof loadMatches === "function") loadMatches();
+    }
     return false;
   }
 }
@@ -1889,7 +2092,12 @@ async function handleBrowserPairRoute(code) {
       toast("Companion connected!");
     }
   } catch (err) {
-    toast("Pairing failed: " + err.message + ". Make sure Fightcade Lab Companion is running locally.");
+    const msg = String((err && err.message) || "");
+    if (/expired|invalid/i.test(msg)) {
+      toast("Pairing code expired or already used. Click Connect Companion again to generate a fresh link.");
+    } else {
+      toast("Pairing failed: " + msg + ". Make sure Fightcade Lab Companion is running locally.");
+    }
   }
   navigateTo("home");
 }
@@ -2035,7 +2243,7 @@ function syncProCorpusGateUi() {
 async function loadCapabilities() {
   try {
     const caps = await api("/api/capabilities");
-    state.capabilities = { ...state.capabilities, ...caps, mode: APP_MODE };
+    mergeCapabilities(caps);
     syncProCorpusGateUi();
     syncModeAndStatusChrome();
     renderAuthControls();
@@ -2201,26 +2409,7 @@ function _clearLocalSessionUserState() {
 async function logoutAccount() {
   try {
     await api("/api/auth/logout", { method: "POST", cloudOnly: true, body: JSON.stringify({}) });
-    setCompanionToken("");
-    revokeAllMediaBlobs();
-    _clearLocalSessionUserState();
-    state.companionConnected = false;
-    state.companionAccountMismatch = false;
-    state.companionTokenStale = false;
-    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
-    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };
-    state.capabilities.can_takeover = false;
-    state.capabilities.companion_paired = false;
-    state.capabilities.has_cloud_token = false;
-    state.capabilities.byoc = { connected: false };
-    state.hubNotes = [];
-    state.hubCounts = {};
-    state.hubAvailableChars = { self: [], opp: [] };
-    state.playlists = [];
-    state.focusGoals = [];
-    state.graduatedGoals = [];
-    state.matches = [];
-    state.counts = {};
+    resetSessionState();
     syncModeAndStatusChrome();
     renderAuthControls();
     if (state.activeView === "home" && typeof loadHomeWorkbench === "function") {
@@ -2243,27 +2432,7 @@ async function deleteMyAccount() {
       await companionApi("/api/companion/unpair", { method: "POST", body: JSON.stringify({}) }).catch(() => {});
     }
     await api("/api/account", { method: "DELETE", cloudOnly: true });
-    setCompanionToken("");
-    revokeAllMediaBlobs();
-    _clearLocalSessionUserState();
-    state.companionConnected = false;
-    state.companionAccountMismatch = false;
-    state.companionTokenStale = false;
-    state.companionBridge = { connected: false, reachable: false, install_id: null, cloud_user_id: null };
-    state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };
-    state.capabilities.can_takeover = false;
-    state.capabilities.companion_paired = false;
-    state.capabilities.has_cloud_token = false;
-    state.capabilities.byoc = { connected: false };
-    state.hostedByocConnected = false;
-    state.matches = [];
-    state.counts = {};
-    state.hubNotes = [];
-    state.hubCounts = {};
-    state.hubAvailableChars = { self: [], opp: [] };
-    state.playlists = [];
-    state.focusGoals = [];
-    state.graduatedGoals = [];
+    resetSessionState();
     syncModeAndStatusChrome();
     renderAuthControls();
     toast("Account and all uploaded clips permanently deleted.");
@@ -2366,8 +2535,9 @@ async function launchTakeoverPayload(payload, btnEl = null) {
 function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = null) {
   const modal = document.getElementById("companionModal");
   if (!modal) return;
+  const linkState = getCompanionLinkState();
   const signInMode = Boolean(
-    (opts && opts.signInRequired) || (isHostedMode() && !state.auth.authenticated)
+    (opts && opts.signInRequired) || linkState === "signed_out"
   );
   const titleEl = document.getElementById("companionModalTitle");
   const ctxEl = document.getElementById("companionModalContext");
@@ -2376,6 +2546,12 @@ function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = nu
   const signInBtn = document.getElementById("btnCompanionSignIn");
   const uriBtn = document.getElementById("btnCompanionUriFallback");
   const dlBtn = document.getElementById("btnCompanionDownload");
+  const releasesHref = getCompanionReleasesUrl();
+
+  if (dlBtn) {
+    dlBtn.href = releasesHref;
+    dlBtn.textContent = "Get Windows Companion →";
+  }
 
   if (signInMode) {
     if (titleEl) titleEl.textContent = "▶ Practice in Replay Takeover";
@@ -2396,6 +2572,26 @@ function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = nu
       uriBtn.classList.add("hidden");
     }
     if (dlBtn) dlBtn.classList.add("hidden");
+  } else if (linkState === "outdated") {
+    const rangeTxt = formatCompanionUpdateRange();
+    if (titleEl) titleEl.textContent = "Update Windows Companion";
+    if (ctxEl) {
+      ctxEl.textContent = "Your installed Windows Companion is outdated. Update once to restore Replay Takeover and local Replay Studio.";
+    }
+    if (subEl) {
+      subEl.textContent = "Download and run the latest Windows installer. Your matches, notes, and settings stay intact.";
+    }
+    if (dismissBtn) dismissBtn.textContent = "Keep Studying on Web";
+    if (signInBtn) signInBtn.classList.add("hidden");
+    if (uriBtn) {
+      uriBtn.href = "#";
+      uriBtn.classList.add("hidden");
+    }
+    if (dlBtn) {
+      dlBtn.href = releasesHref;
+      dlBtn.textContent = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
+      dlBtn.classList.remove("hidden");
+    }
   } else {
     if (titleEl) titleEl.textContent = "▶ Practice in Replay Takeover";
     if (ctxEl) {
@@ -2404,11 +2600,26 @@ function openCompanionModal(contextLabel = "", takeoverPayload = null, opts = nu
         : "Practice any shared clip straight inside FBNeo with instant 1-frame retry and slow-mo.";
     }
     if (subEl) {
-      subEl.textContent = "Install or pair the free Windows Desktop Companion alongside Fightcade. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.";
+      if (linkState === "mismatch" || linkState === "stale_token" || linkState === "reachable_unbound") {
+        subEl.textContent = "Fightcade Lab Companion is running on this PC. Click Connect Companion below to pair with your browser, then click Allow if prompted.";
+      } else {
+        subEl.textContent = "Install or pair the free Windows Desktop Companion alongside Fightcade. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.";
+      }
     }
     if (dismissBtn) dismissBtn.textContent = "Keep Studying on Web";
     if (signInBtn) signInBtn.classList.add("hidden");
-    if (dlBtn) dlBtn.classList.remove("hidden");
+    if (dlBtn) {
+      if (linkState === "mismatch" || linkState === "stale_token" || linkState === "reachable_unbound") {
+        dlBtn.href = "fightcadelab://pair";
+        dlBtn.removeAttribute("target");
+        dlBtn.textContent = linkState === "reachable_unbound" ? "Connect Companion" : "Reconnect Companion";
+      } else {
+        dlBtn.href = releasesHref;
+        dlBtn.setAttribute("target", "_blank");
+        dlBtn.textContent = "Get Windows Companion →";
+      }
+      dlBtn.classList.remove("hidden");
+    }
     if (uriBtn) {
       if (takeoverPayload && takeoverPayload.quark_id) {
         uriBtn.href = buildTakeoverUri(takeoverPayload);
@@ -2837,14 +3048,16 @@ function renderShareModal() {
 
   const it = sm.item || {};
   const subtitle = _formatShareModalSubtitle(it);
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   const connected = Boolean(state.capabilities && state.capabilities.has_cloud_token);
   const hasLiveLink = Boolean(it.cloud_visibility === "unlisted" && it.cloud_share_url);
+  const cloudOnlyManage = Boolean(!localWorkbench && hasLiveLink && state.auth && state.auth.authenticated);
   const busy = Boolean(sm.busy);
   const dlBusy = Boolean(sm.downloading);
   const errHtml = sm.error ? `<div class="share-error-box">${esc(sm.error)}</div>` : "";
   const dlLabel = dlBusy ? `<span class="btn-spin" aria-hidden="true"></span>Preparing MP4...` : "Download MP4 locally";
 
-  if (!connected) {
+  if (!connected && !cloudOnlyManage) {
     // State C — Cloud Account Not Connected Yet
     body.innerHTML = `
       <div class="share-modal-stack">
@@ -2859,10 +3072,10 @@ function renderShareModal() {
           </button>
           <button type="button" class="sm" onclick="refreshShareModalConnectionStatus(false)" ${busy ? "disabled" : ""}>Refresh Status</button>
         </div>
-        <div class="share-footer-row">
+        ${localWorkbench ? `<div class="share-footer-row">
           <span>Prefer an offline file?</span>
           <button type="button" class="sm" onclick="downloadShareMomentMp4()" ${dlBusy ? "disabled" : ""}>${dlLabel}</button>
-        </div>
+        </div>` : ""}
       </div>
     `;
     modal.classList.remove("hidden");
@@ -2896,7 +3109,7 @@ function renderShareModal() {
           <button type="button" class="sm primary" onclick="copyActiveShareLink()">Copy Link</button>
           <a class="btn-link sm" href="${esc(safeHref(shareUrl))}" target="_blank" rel="noopener">↗ Open</a>
         </div>
-        ${controlsHtml}
+        ${cloudOnlyManage ? "" : controlsHtml}
         ${errHtml}
         <div class="share-lifecycle-row">
           <div class="row" style="gap:6px;">
@@ -2907,13 +3120,13 @@ function renderShareModal() {
               ${busy && sm.busyAction === "revoke" ? `<span class="btn-spin" aria-hidden="true"></span>Revoking...` : "🔒 Revoke Link"}
             </button>
           </div>
-          <button id="btnSaveShareSettings" type="button" class="sm emerald" data-tip="Save settings and mint a fresh link (invalidates the old URL)" onclick="publishActiveShareMoment(true)" ${busy ? "disabled" : ""}>
+          ${cloudOnlyManage ? "" : `<button id="btnSaveShareSettings" type="button" class="sm emerald" data-tip="Save settings and mint a fresh link (invalidates the old URL)" onclick="publishActiveShareMoment(true)" ${busy ? "disabled" : ""}>
             ${busy && sm.busyAction === "save" ? `<span class="btn-spin" aria-hidden="true"></span>Updating...` : "Save &amp; Update Link"}
-          </button>
+          </button>`}
         </div>
         <div class="share-footer-row">
           <span>Unlisted link · Anyone with the link can view</span>
-          <button type="button" class="link-btn" onclick="downloadShareMomentMp4()" ${dlBusy ? "disabled" : ""}>${dlLabel}</button>
+          ${localWorkbench ? `<button type="button" class="link-btn" onclick="downloadShareMomentMp4()" ${dlBusy ? "disabled" : ""}>${dlLabel}</button>` : ""}
         </div>
       </div>
     `;
@@ -3190,16 +3403,36 @@ async function rotateActiveShareLink() {
   const sm = state.shareModal;
   if (!sm || sm.busy) return null;
   const it = sm.item || {};
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   sm.busy = true;
   sm.busyAction = "rotate";
   sm.error = "";
   renderShareModal();
   try {
-    const res = await _postShareJson("/api/share/rotate", {
-      moment_id: it.id || it.item_id || "",
-      source: it.source || "",
-      cloud_moment_id: it.cloud_moment_id || "",
-    });
+    let res = null;
+    if (!localWorkbench) {
+      const cmId = String(it.cloud_moment_id || it.id || it.item_id || "").trim();
+      if (!cmId) throw new Error("Missing cloud moment ID.");
+      const raw = await api(`/api/moments/${encodeURIComponent(cmId)}/rotate-share`, {
+        method: "POST",
+        cloudOnly: true,
+        body: JSON.stringify({}),
+      });
+      const cm = (raw && raw.moment) || {};
+      res = {
+        cloud_moment_id: cm.id || cmId,
+        cloud_share_token: cm.share_token || null,
+        cloud_share_url: cm.share_url || (cm.share_token ? `${window.location.origin}/m/${cm.share_token}` : null),
+        cloud_visibility: cm.visibility || "unlisted",
+        local_moment_id: it.id || it.item_id || cmId,
+      };
+    } else {
+      res = await _postShareJson("/api/share/rotate", {
+        moment_id: it.id || it.item_id || "",
+        source: it.source || "",
+        cloud_moment_id: it.cloud_moment_id || "",
+      });
+    }
     const patch = {
       cloud_moment_id: res.cloud_moment_id,
       cloud_share_token: res.cloud_share_token,
@@ -3236,16 +3469,37 @@ async function revokeActiveShareLink() {
   const sm = state.shareModal;
   if (!sm || sm.busy) return null;
   const it = sm.item || {};
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
   sm.busy = true;
   sm.busyAction = "revoke";
   sm.error = "";
   renderShareModal();
   try {
-    const res = await _postShareJson("/api/share/revoke", {
-      moment_id: it.id || it.item_id || "",
-      source: it.source || "",
-      cloud_moment_id: it.cloud_moment_id || "",
-    });
+    let res = null;
+    if (!localWorkbench) {
+      const cmId = String(it.cloud_moment_id || it.id || it.item_id || "").trim();
+      if (!cmId) throw new Error("Missing cloud moment ID.");
+      await api(`/api/moments/${encodeURIComponent(cmId)}`, {
+        method: "PATCH",
+        cloudOnly: true,
+        body: JSON.stringify({
+          visibility: "private",
+          shared_caption: "",
+          include_note_on_share: false,
+          hide_player_names: false,
+        }),
+      });
+      res = {
+        cloud_moment_id: cmId,
+        local_moment_id: it.id || it.item_id || cmId,
+      };
+    } else {
+      res = await _postShareJson("/api/share/revoke", {
+        moment_id: it.id || it.item_id || "",
+        source: it.source || "",
+        cloud_moment_id: it.cloud_moment_id || "",
+      });
+    }
     const patch = {
       cloud_moment_id: res.cloud_moment_id,
       cloud_share_token: null,
@@ -3264,7 +3518,11 @@ async function revokeActiveShareLink() {
       state.shareModal.hideNames = false;
       state.shareModal.busy = false;
       state.shareModal.busyAction = "";
-      renderShareModal();
+      if (!localWorkbench) {
+        closeShareBundleModal();
+      } else {
+        renderShareModal();
+      }
     }
     toast("Share link revoked. Moment is now private");
     return res;
@@ -3716,8 +3974,11 @@ async function openByocModal() {
       const st = await api("/api/byoc/status");
       if (state.capabilities) state.capabilities.byoc = st;
       if (state.byocModal) {
+        _syncByocModalInputsToState();
         state.byocModal.status = st;
-        if (st.bucket_name) state.byocModal.bucketName = st.bucket_name;
+        if (st.bucket_name && (!state.byocModal.bucketName || state.byocModal.bucketName === "fightcade-replays")) {
+          state.byocModal.bucketName = st.bucket_name;
+        }
         state.byocModal.capGb = String(st.cap_gb ?? 9.0);
         state.byocModal.autoSync = st.auto_sync !== false;
         renderByocModal();
@@ -3726,8 +3987,11 @@ async function openByocModal() {
         try {
           const acctSt = await api("/api/byoc/status", { cloudOnly: true });
           if (state.byocModal && acctSt && acctSt.connected) {
+            _syncByocModalInputsToState();
             state.byocModal.accountByoc = acctSt;
-            if (acctSt.bucket_name) state.byocModal.bucketName = acctSt.bucket_name;
+            if (acctSt.bucket_name && (!state.byocModal.bucketName || state.byocModal.bucketName === "fightcade-replays")) {
+              state.byocModal.bucketName = acctSt.bucket_name;
+            }
             renderByocModal();
           }
         } catch (_) {}
@@ -3740,9 +4004,14 @@ async function submitByocConnect() {
   const bm = state.byocModal;
   if (!bm || bm.busy) return;
   _syncByocModalInputsToState();
-  const parsed = _parseByocEndpointOrAccountId(bm.accountId || "");
-  const effectiveAcct = parsed.accountId || String(bm.accountId || "").trim();
-  const effectiveBucket = String(bm.bucketName || parsed.bucketName || "fightcade-replays").trim();
+  const rawAcctInput = String(bm.accountId || "").trim();
+  const parsed = _parseByocEndpointOrAccountId(rawAcctInput);
+  // Preserve full endpoint URL when pasted (preserves .eu. / .fedramp. jurisdiction in backend!)
+  const effectiveAcct = parsed.fromUrl ? rawAcctInput : (parsed.accountId || rawAcctInput);
+  const customBucket = String(bm.bucketName || "").trim();
+  const effectiveBucket = (parsed.bucketName && (!customBucket || customBucket === "fightcade-replays"))
+    ? parsed.bucketName
+    : (customBucket || parsed.bucketName || "fightcade-replays");
   bm.busy = true;
   bm.error = "";
   renderByocModal();

@@ -27,7 +27,7 @@ import requests
 
 from fightcade_analysis.annotations import get_annotation, update_annotation
 from fightcade_analysis.clip_renderer import DEFAULT_DATA_DIR
-from fightcade_analysis.companion_bridge import get_cloud_base_url, get_cloud_token
+from fightcade_analysis.companion_bridge import clear_cloud_token, get_cloud_base_url, get_cloud_token
 from fightcade_analysis.env_config import require_local_ffmpeg
 from fightcade_analysis.fetch_replays import DEFAULT_UA
 from fightcade_analysis.naming import lookup_replay_metadata
@@ -868,6 +868,7 @@ def _cloud_request_json(
     cloud_token: str,
     json_body: dict[str, Any] | None = None,
     timeout_s: float = 30.0,
+    data_dir: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     headers = {
         "Authorization": f"Bearer {cloud_token}",
@@ -882,6 +883,8 @@ def _cloud_request_json(
     status = int(getattr(resp, "status_code", 500))
     data = _parse_cloud_json(resp, f"Cloud returned HTTP {status}")
     if status == 401:
+        if data_dir is not None:
+            clear_cloud_token(data_dir)
         raise CloudNotConnectedError(
             "Your Fightcade Lab cloud connection expired. Reconnect your account to share."
         )
@@ -1063,13 +1066,17 @@ def publish_moment_to_cloud(
             "tags": tags,
             "kind": cloud_kind,
         }
-        st_patch, patch_data = _cloud_request_json(
-            sess,
-            "PATCH",
-            f"{base_url}/api/moments/{existing_cloud_id}",
-            cloud_token=cloud_token,
-            json_body=patch_body,
-        )
+        try:
+            st_patch, patch_data = _cloud_request_json(
+                sess,
+                "PATCH",
+                f"{base_url}/api/moments/{existing_cloud_id}",
+                cloud_token=cloud_token,
+                json_body=patch_body,
+            )
+        except CloudNotConnectedError:
+            clear_cloud_token(data_root)
+            raise
         if st_patch == 404:
             existing_cloud_id = None
         elif st_patch >= 400 or patch_data.get("ok") is False:
@@ -1171,13 +1178,17 @@ def publish_moment_to_cloud(
             "clip_height": int(bundle.get("height") or SHARE_CLIP_HEIGHT),
             "clip_duration_s": float(bundle.get("duration_s") or 0),
         }
-        st_mp, mp_data = _cloud_request_json(
-            sess,
-            "PATCH",
-            f"{base_url}/api/moments/{cm_id}",
-            cloud_token=cloud_token,
-            json_body=meta_patch_body,
-        )
+        try:
+            st_mp, mp_data = _cloud_request_json(
+                sess,
+                "PATCH",
+                f"{base_url}/api/moments/{cm_id}",
+                cloud_token=cloud_token,
+                json_body=meta_patch_body,
+            )
+        except CloudNotConnectedError:
+            clear_cloud_token(data_root)
+            raise
         if st_mp < 400 and isinstance(mp_data.get("moment"), dict):
             cloud_moment = mp_data["moment"]
     else:
@@ -1209,13 +1220,17 @@ def publish_moment_to_cloud(
             "clip_duration_s": float(bundle.get("duration_s") or 0),
         }
 
-        st_create, create_data = _cloud_request_json(
-            sess,
-            "POST",
-            f"{base_url}/api/moments",
-            cloud_token=cloud_token,
-            json_body=create_body,
-        )
+        try:
+            st_create, create_data = _cloud_request_json(
+                sess,
+                "POST",
+                f"{base_url}/api/moments",
+                cloud_token=cloud_token,
+                json_body=create_body,
+            )
+        except CloudNotConnectedError:
+            clear_cloud_token(data_root)
+            raise
         if st_create >= 400 or create_data.get("ok") is False or not isinstance(create_data.get("moment"), dict):
             raise CloudPublishError(
                 str(create_data.get("error") or f"Failed to create cloud moment (HTTP {st_create})"),
@@ -1344,13 +1359,17 @@ def rotate_cloud_share_link(
 
     base_url = (cloud_base_url or get_cloud_base_url()).rstrip("/")
     sess = session or requests.Session()
-    st, data = _cloud_request_json(
-        sess,
-        "POST",
-        f"{base_url}/api/moments/{cm_id}/rotate-share",
-        cloud_token=cloud_token,
-        json_body={},
-    )
+    try:
+        st, data = _cloud_request_json(
+            sess,
+            "POST",
+            f"{base_url}/api/moments/{cm_id}/rotate-share",
+            cloud_token=cloud_token,
+            json_body={},
+        )
+    except CloudNotConnectedError:
+        clear_cloud_token(data_root)
+        raise
     if st >= 400 or data.get("ok") is False:
         raise CloudPublishError(
             str(data.get("error") or f"Failed to rotate share link (HTTP {st})"),
@@ -1402,18 +1421,22 @@ def revoke_cloud_share_link(
 
     base_url = (cloud_base_url or get_cloud_base_url()).rstrip("/")
     sess = session or requests.Session()
-    st, data = _cloud_request_json(
-        sess,
-        "PATCH",
-        f"{base_url}/api/moments/{cm_id}",
-        cloud_token=cloud_token,
-        json_body={
-            "visibility": "private",
-            "shared_caption": "",
-            "include_note_on_share": False,
-            "hide_player_names": False,
-        },
-    )
+    try:
+        st, data = _cloud_request_json(
+            sess,
+            "PATCH",
+            f"{base_url}/api/moments/{cm_id}",
+            cloud_token=cloud_token,
+            json_body={
+                "visibility": "private",
+                "shared_caption": "",
+                "include_note_on_share": False,
+                "hide_player_names": False,
+            },
+        )
+    except CloudNotConnectedError:
+        clear_cloud_token(data_root)
+        raise
     if st >= 400 or data.get("ok") is False:
         raise CloudPublishError(
             str(data.get("error") or f"Failed to revoke share link (HTTP {st})"),
@@ -1482,6 +1505,9 @@ def sync_shared_moment_edit(
             json_body=patch_body,
             timeout_s=timeout_s,
         )
+    except CloudNotConnectedError as exc:
+        clear_cloud_token(data_root)
+        return {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 

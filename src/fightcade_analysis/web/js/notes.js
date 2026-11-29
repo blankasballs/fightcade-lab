@@ -415,6 +415,7 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
       label: (n.note || kindLbl).slice(0, 80),
       note: (n.note || "").slice(0, 600),
       parent_moment_id: n.parent_moment_id || "",
+      parent_note: n.parent_note || "",
       response_clip_url: n.response_clip_url || "",
       response_overlay_url: n.response_overlay_url || "",
     };
@@ -439,12 +440,15 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
     })}</div>`;
   }
 
+  const standaloneQuoteHtml = (isResp && !isNested && !isEditing && typeof renderParentQuoteBarHtml === "function")
+    ? renderParentQuoteBarHtml(n)
+    : "";
   let bodyHtml = "";
   if (n.needs_note) {
     const hint = "No written note yet. Click Edit to add one";
-    bodyHtml = `<div class="hub-note-placeholder">${hint}</div>`;
+    bodyHtml = `${standaloneQuoteHtml}<div class="hub-note-placeholder">${hint}</div>`;
   } else {
-    bodyHtml = `<div class="hub-note-body ${kindCls}">${esc(n.note)}</div>`;
+    bodyHtml = `${standaloneQuoteHtml}<div class="hub-note-body ${kindCls}">${esc(n.note)}</div>`;
   }
 
   // Collapsed Desktop-Only Clip Thumbnail
@@ -500,8 +504,12 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
   if (isEditing) {
     const initialText = n.is_default_select_note ? "" : (n.note || "");
     const tagPickerHtml = renderTagPickerHtml("hubEdit", null, { buttonLabel: "+ Add tags" });
+    const editQuoteHtml = (isResp && typeof renderParentQuoteBarHtml === "function")
+      ? renderParentQuoteBarHtml(n)
+      : "";
     editHtml = `
       <div class="inline-edit-box">
+        ${editQuoteHtml}
         <textarea id="hubEditNoteText" class="input inline-note-textarea" placeholder="Write your note, counterplay, or takeaway..." onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();saveHubEdit(${escJsAttr(n.id)});}else if(event.key==='Escape'){event.preventDefault();cancelHubEdit();}">${esc(initialText)}</textarea>
         ${tagPickerHtml}
         <div class="row" style="justify-content:flex-end; margin-top:8px;">
@@ -523,7 +531,13 @@ function renderHubNoteCardHtml(n, nestedResponses = [], isNested = false) {
   );
   const practiceBtn = canPracticeCard
     ? `<button class="sm amber practice-btn hub-btn-desktop-only" data-tip="Launch Replay Takeover in FBNeo to practice this moment" onclick="practiceHubNote(${escJsAttr(n.id)}, this)">▶ Practice</button>` : "";
-  const canShareCard = Boolean(n.entry_type !== "set_note" && (isResp ? (n.response_clip_url || n.video_url) : (n.quark_id && n.round_id && (n.has_video || n.has_set_video))));
+  const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  const hasLiveShare = Boolean(n.cloud_visibility === "unlisted" && n.cloud_share_url);
+  const canShareCard = Boolean(
+    (localWorkbench || hasLiveShare) &&
+    n.entry_type !== "set_note" &&
+    (isResp ? (n.response_clip_url || n.video_url) : (n.quark_id && n.round_id && (n.has_video || n.has_set_video)))
+  );
   const shareBtn = canShareCard
     ? `<button class="sm hub-btn-desktop-only" data-tip="Share a revocable link or download MP4" onclick="shareHubNote(${escJsAttr(n.id)})">↗ Share Moment</button>`
     : "";
@@ -1015,6 +1029,7 @@ function openMomentViewerFromHub(id) {
     end_gf: Number(n.end_gf || 0),
     anchor_gf: Number(n.anchor_gf || n.start_gf || 0),
     parent_moment_id: n.parent_moment_id || "",
+    parent_note: n.parent_note || "",
     kind: n.kind || (isResp ? "response" : (isSel ? "select_mark" : "note")),
     note: n.note || "",
     is_default_select_note: Boolean(n.is_default_select_note),

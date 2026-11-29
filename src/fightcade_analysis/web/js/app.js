@@ -1160,6 +1160,35 @@ async function initApp() {
   }
   await loadCapabilities();
   await loadAuthState();
+
+  // Detect /pair?code=... BEFORE initial probe/hydration so pairing completes cleanly without double-loading Home
+  const initPath = (typeof window !== "undefined" && window.location && window.location.pathname) ? window.location.pathname : "/";
+  const initHash = (typeof window !== "undefined" && window.location && window.location.hash) ? window.location.hash.replace(/^#/, "") : "";
+  const isPairBoot = initPath === "/pair" || initPath === "/pair/" || BOOT.initialRoute === "pair" || initHash.startsWith("pair");
+  if (isPairBoot) {
+    const qs = new URLSearchParams(
+      (typeof window !== "undefined" && window.location && window.location.search)
+        ? window.location.search
+        : (initHash.includes("?") ? initHash.split("?")[1] : "")
+    );
+    await handleBrowserPairRoute(qs.get("code") || "");
+    const localAfterPair = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+    if (localAfterPair || state.auth.authenticated) {
+      loadFocusGoals();
+      loadPlaylists(false);
+      loadHubNotes(true);
+    }
+    if (localAfterPair) {
+      checkForNewTakeoverResponses(true);
+      pollJobs();
+    }
+    setInterval(() => {
+      const activeLocal = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+      if (activeLocal) pollJobs();
+    }, 10000);
+    return;
+  }
+
   if (isHostedMode() && state.auth.authenticated) {
     await probeLocalCompanion();
   }

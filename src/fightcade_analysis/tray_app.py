@@ -28,11 +28,13 @@ import threading
 import webbrowser
 from typing import Any
 
+from fightcade_analysis.cloud_sync import cancel_pending_metadata_sync
 from fightcade_analysis.companion_bridge import (
     fetch_remote_companion_config,
     get_cloud_base_url,
     get_pairing_state,
     issue_pairing_code,
+    revoke_pairing,
 )
 from fightcade_analysis.env_config import DEFAULT_DATA_DIR, is_frozen_runtime
 from fightcade_analysis.mobile_ui import WEB_ASSETS_DIR
@@ -173,6 +175,7 @@ CMD_TOGGLE_STARTUP = 1004
 CMD_REGISTER_URI = 1005
 CMD_PAIR_BROWSER = 1006
 CMD_UPDATE_COMPANION = 1007
+CMD_UNPAIR_ACCOUNT = 1008
 CMD_QUIT = 1099
 
 MF_BYCOMMAND = 0x00000000
@@ -256,6 +259,15 @@ def _configure_win32_tray_signatures(user32: Any, shell32: Any, kernel32: Any) -
     shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
 
+def format_tray_tooltip(*, paired: bool, watcher_paused: bool) -> str:
+    """Build dynamic Windows tray hover tooltip (zero em dashes)."""
+    if not paired:
+        return "Fightcade Lab Companion · Unpaired"
+    if watcher_paused:
+        return "Fightcade Lab Companion · Paused"
+    return "Fightcade Lab Companion · Watching"
+
+
 def build_tray_popup_menu(
     user32: Any,
     *,
@@ -263,6 +275,7 @@ def build_tray_popup_menu(
     startup_enabled: bool,
     uri_registered: bool,
     update_available_version: str | None = None,
+    paired: bool = False,
 ) -> Any:
     """Create and populate the Win32 tray context menu with 64-bit-safe Unicode labels."""
     hmenu = user32.CreatePopupMenu()
@@ -271,6 +284,8 @@ def build_tray_popup_menu(
         user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
     user32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, "Open Fightcade Lab")
     user32.AppendMenuW(hmenu, MF_STRING, CMD_PAIR_BROWSER, "Pair Browser")
+    if paired:
+        user32.AppendMenuW(hmenu, MF_STRING, CMD_UNPAIR_ACCOUNT, "Disconnect / Unpair Account")
     pause_label = "Resume Auto-Capture" if watcher_paused else "Pause Auto-Capture"
     user32.AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_WATCHER, pause_label)
     user32.AppendMenuW(hmenu, MF_STRING, CMD_ACTIVITY_LOG, "Activity Log")
@@ -323,6 +338,32 @@ class CompanionTrayController:
         self._update_check_timer: threading.Timer | None = None
         self._tray_hwnd: int = 0
         self._tray_user32: Any | None = None
+        self._tray_shell32: Any | None = None
+        self._tray_nid: Any | None = None
+
+    def update_tray_tooltip(self) -> str:
+        """Refresh the live Win32 tray tooltip to reflect Watching / Paused / Unpaired state."""
+        pairing = get_pairing_state(self.data_dir)
+        tip = format_tray_tooltip(
+            paired=bool(pairing.get("paired")),
+            watcher_paused=self.is_watcher_paused(),
+        )
+        if self._tray_nid is not None and self._tray_shell32 is not None:
+            try:
+                self._tray_nid.szTip = tip[:127]
+                self._tray_nid.uFlags = NIF_TIP
+                self._tray_shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self._tray_nid))
+            except Exception:  # noqa: BLE001
+                pass
+        return tip
+
+    def disconnect_account(self) -> dict[str, Any]:
+        """Unpair local Companion and best-effort revoke its Cloud token."""
+        cancel_pending_metadata_sync(self.data_dir)
+        res = revoke_pairing(self.data_dir)
+        self.logger.info("Disconnected/unpaired account via tray menu")
+        self.update_tray_tooltip()
+        return res
 
     @property
     def url(self) -> str:
@@ -406,6 +447,7 @@ class CompanionTrayController:
         new_paused = not watcher.is_paused()
         watcher.set_paused(new_paused)
         self.logger.info("Auto-capture %s via tray menu", "paused" if new_paused else "resumed")
+        self.update_tray_tooltip()
         return new_paused
 
     def open_pair_browser(self) -> str:
@@ -452,6 +494,8 @@ class CompanionTrayController:
             self.open_web_ui()
         elif cmd_id == CMD_PAIR_BROWSER:
             self.open_pair_browser()
+        elif cmd_id == CMD_UNPAIR_ACCOUNT:
+            self.disconnect_account()
         elif cmd_id == CMD_TOGGLE_WATCHER:
             self.toggle_watcher_pause()
         elif cmd_id == CMD_ACTIVITY_LOG:
@@ -502,12 +546,15 @@ class CompanionTrayController:
         hwnd_ref: list[int] = [0]
 
         def _show_menu(hwnd: int) -> None:
+            pairing = get_pairing_state(self.data_dir)
+            self.update_tray_tooltip()
             hmenu = build_tray_popup_menu(
                 user32,
                 watcher_paused=self.is_watcher_paused(),
                 startup_enabled=is_start_with_windows_enabled(),
                 uri_registered=is_uri_scheme_registered(),
                 update_available_version=self._update_available_version,
+                paired=bool(pairing.get("paired")),
             )
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
@@ -558,7 +605,13 @@ class CompanionTrayController:
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         nid.uCallbackMessage = WM_TRAYICON
         nid.hIcon = hicon
-        nid.szTip = "Fightcade Lab Companion"
+        init_pairing = get_pairing_state(self.data_dir)
+        nid.szTip = format_tray_tooltip(
+            paired=bool(init_pairing.get("paired")),
+            watcher_paused=self.is_watcher_paused(),
+        )[:127]
+        self._tray_shell32 = shell32
+        self._tray_nid = nid
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
 
         msg_struct = wintypes.MSG()

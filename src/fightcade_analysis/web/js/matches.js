@@ -66,15 +66,16 @@ function renderCharFilterControls() {
 function renderHostedByocFunnel(isSignedIn) {
   const host = document.getElementById("matchList");
   if (!host) return;
-  const releasesHref = esc(safeHref(`${GITHUB_REPO_URL}/releases`));
+  const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
   const mobile = typeof isMobileDevice === "function" ? isMobileDevice() : false;
   const hasCompanion = Boolean(
     (state.auth && state.auth.has_companion) ||
     (state.auth && state.auth.user && state.auth.user.has_companion) ||
     (state.homeData && state.homeData.has_companion)
   );
-  const reachable = Boolean(isSignedIn && !mobile && state.companionBridge && state.companionBridge.reachable);
-  const mismatch = Boolean(isSignedIn && !mobile && state.companionAccountMismatch);
+  const linkState = typeof getCompanionLinkState === "function"
+    ? getCompanionLinkState()
+    : (!isSignedIn ? (mobile ? "mobile_cloud" : "signed_out") : (mobile ? "mobile_cloud" : (hasCompanion ? "offline_linked" : "offline_new")));
   const displayName = (state.auth && state.auth.user && state.auth.user.discord_username) || "this account";
 
   if (!isSignedIn) {
@@ -112,18 +113,18 @@ function renderHostedByocFunnel(isSignedIn) {
     return;
   }
 
-  if (mobile) {
+  if (linkState === "mobile_cloud" || mobile) {
     if (hasCompanion) {
       host.innerHTML = `
         <div class="card byoc-funnel-card">
           <div class="hero-eyebrow"><span class="dot"></span><span>MOBILE REPLAY SYNC</span></div>
           <h2 class="byoc-funnel-title">Looking for your replays?</h2>
           <p class="byoc-funnel-copy">
-            To keep Fightcade Lab free, full 60fps replays stay on your PC by default. Link your own free cloud storage in the desktop app (Status menu -&gt; Mobile Replay Sync) and your recent sets will appear here automatically.
+            To keep Fightcade Lab free, full 60fps replays stay on your PC by default. Open fightcadelab.com on your Windows PC, click the top-right status pill (Watching), and open Mobile Replay Sync to link your free cloud storage.
           </p>
           <ul class="byoc-steps" style="list-style:none; padding-left:0;">
             <li>✓ Windows Companion linked on your PC</li>
-            <li>○ Open Fightcade Lab on your PC -&gt; Status menu -&gt; Mobile Replay Sync to link your cloud storage</li>
+            <li>○ Open fightcadelab.com on your PC -&gt; top-right status pill (Watching) -&gt; Mobile Replay Sync -&gt; Set up</li>
           </ul>
           <div class="row" style="gap:8px; margin-top:14px;">
             <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
@@ -141,8 +142,8 @@ function renderHostedByocFunnel(isSignedIn) {
           To keep Fightcade Lab free, Fightcade replays are rendered on your Windows PC and streamed from your own free cloud storage.
         </p>
         <ol class="byoc-steps">
-          <li>On your Windows PC, install and connect the Fightcade Lab Companion.</li>
-          <li>Open <strong>Status menu -&gt; Mobile Replay Sync</strong> on your PC to link your free cloud storage.</li>
+          <li>On your Windows PC, open <strong>fightcadelab.com</strong> to install and connect the Windows Companion.</li>
+          <li>Click the top-right status pill (<strong>Watching</strong>), open <strong>Mobile Replay Sync</strong>, and click <strong>Set up</strong>.</li>
         </ol>
         <div class="row" style="gap:8px; margin-top:14px;">
           <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
@@ -152,7 +153,7 @@ function renderHostedByocFunnel(isSignedIn) {
     return;
   }
 
-  if (state.companionOutdated) {
+  if (linkState === "outdated") {
     const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
     const ctaText = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
     host.innerHTML = `
@@ -174,14 +175,62 @@ function renderHostedByocFunnel(isSignedIn) {
   const uriFallback = state.companionUriRegistered === false
     ? ` If the button doesn't open, right-click the Fightcade Lab tray icon and choose Pair Browser.`
     : "";
-  const connectBtn = mismatch
-    ? `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`
-    : `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
 
-  if (hasCompanion) {
-    const hintHtml = reachable
-      ? `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>`
-      : `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).${uriFallback}</div>`;
+  if (linkState === "mismatch") {
+    host.innerHTML = `
+      <div class="card byoc-funnel-card">
+        <div class="hero-eyebrow"><span class="dot"></span><span>ACCOUNT MISMATCH</span></div>
+        <h2 class="byoc-funnel-title">Reconnect Companion for ${esc(displayName)}</h2>
+        <p class="byoc-funnel-copy">
+          Your local Fightcade Lab Companion is currently signed into a different account. Reconnect once to switch it to ${esc(displayName)} and view your local matches here.
+        </p>
+        <div class="row" style="gap:8px; margin-top:14px;">
+          <a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>
+          <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
+        </div>
+        <div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (linkState === "stale_token") {
+    host.innerHTML = `
+      <div class="card byoc-funnel-card">
+        <div class="hero-eyebrow"><span class="dot"></span><span>RECONNECT NEEDED</span></div>
+        <h2 class="byoc-funnel-title">Reconnect your Fightcade Lab Companion</h2>
+        <p class="byoc-funnel-copy">
+          Your Companion pairing expired or was rotated. Reconnect once to restore your local matches, Replay Studio, and Takeover here.
+        </p>
+        <div class="row" style="gap:8px; margin-top:14px;">
+          <a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion</a>
+          <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
+        </div>
+        <div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (linkState === "reachable_unbound") {
+    host.innerHTML = `
+      <div class="card byoc-funnel-card">
+        <div class="hero-eyebrow"><span class="dot"></span><span>DESKTOP COMPANION READY</span></div>
+        <h2 class="byoc-funnel-title">Connect your Fightcade Lab Companion</h2>
+        <p class="byoc-funnel-copy">
+          Fightcade Lab Companion is running on this PC. Connect once to unlock local 60fps matches, Replay Studio, and 1-click Replay Takeover right here.
+        </p>
+        <div class="row" style="gap:8px; margin-top:14px;">
+          <a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>
+          <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
+        </div>
+        <div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (linkState === "offline_linked" || hasCompanion) {
     host.innerHTML = `
       <div class="card byoc-funnel-card">
         <div class="hero-eyebrow"><span class="dot"></span><span>DESKTOP COMPANION OFFLINE</span></div>
@@ -190,25 +239,18 @@ function renderHostedByocFunnel(isSignedIn) {
           Your account already has a linked Companion. Open it from your Windows system tray or Start Menu to view your local matches here, with zero cloud storage required on desktop.
         </p>
         <div class="row" style="gap:8px; margin-top:14px;">
-          ${connectBtn}
+          <a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>
           <a class="btn-link sm" href="${releasesHref}" target="_blank" rel="noopener">Need to reinstall?</a>
           <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
         </div>
-        ${hintHtml}
+        <div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).${uriFallback}</div>
         <div style="font-size:12px; color:var(--muted); margin-top:12px;">
-          Want to watch full replays on your phone too? Open <strong>Status menu -&gt; Mobile Replay Sync</strong> once the Companion is running.
+          Want to watch full replays on your phone too? Once connected, click the top-right status pill (<strong>Watching</strong>), open <strong>Mobile Replay Sync</strong>, and click <strong>Set up</strong>.
         </div>
       </div>
     `;
     return;
   }
-
-  const desktopNewCtas = (mismatch || reachable)
-    ? `${connectBtn}<a class="btn-link sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a><button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>`
-    : `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a><button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>`;
-  const desktopNewHint = reachable
-    ? `<div style="font-size:11.5px; color:var(--muted); margin-top:10px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>`
-    : "";
 
   host.innerHTML = `
     <div class="card byoc-funnel-card">
@@ -218,9 +260,9 @@ function renderHostedByocFunnel(isSignedIn) {
         Full 60fps sets stay on your computer by default, with zero cloud storage required on desktop. Install the free Windows Companion to get started.
       </p>
       <div class="row" style="gap:8px; margin-top:14px;">
-        ${desktopNewCtas}
+        <a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">Download Windows Companion →</a>
+        <button type="button" class="sm" onclick="openAboutExplainer()">How it stays free →</button>
       </div>
-      ${desktopNewHint}
     </div>
   `;
 }
@@ -435,7 +477,7 @@ function renderMatchList() {
   if (!state.matches.length) {
     if (!localWorkbench && state.hostedByocConnected) {
       const bucketLabel = state.hostedByocBucket || "your storage bucket";
-      host.innerHTML = `<div class="card empty-card">Connected to <strong>${esc(bucketLabel)}</strong>. Finish a match on your PC or click <strong>Sync Recent Sets</strong> in the Windows Companion.</div>`;
+      host.innerHTML = `<div class="card empty-card">Connected to <strong>${esc(bucketLabel)}</strong>. Finish a match on your PC or open <strong>Mobile Replay Sync</strong> from the top-right status pill on your PC and click <strong>Sync Recent Sets</strong>.</div>`;
     } else {
       host.innerHTML = `<div class="card empty-card">No matches in this filter. Tap <strong>Refresh</strong> to sync from Fightcade.</div>`;
     }

@@ -536,9 +536,6 @@ def test_server_dns_rebinding_cors_get_auth_and_security_headers(tmp_path: Path)
         for local_only_path, body in (
             ("/api/companion/pair-code", {}),
             ("/api/companion/pair-start", {}),
-            ("/api/onboarding", {"action": "install_ffmpeg", "consent": True}),
-            ("/api/onboarding", {"action": "install_fast_fbneo", "consent": True}),
-            ("/api/onboarding", {"action": "register_uri"}),
             ("/api/insights/run", {"kind": "habits"}),
         ):
             r_lo = requests.post(
@@ -548,6 +545,25 @@ def test_server_dns_rebinding_cors_get_auth_and_security_headers(tmp_path: Path)
                 timeout=5,
             )
             assert r_lo.status_code == 403, f"{local_only_path} ({body}) must stay local-only (403)"
+
+        # Hosted-bound onboarding actions (install_ffmpeg / install_fast_fbneo / register_uri)
+        # require a valid Companion token cross-origin (401 without token; allowed with token, e.g. consent validation 400).
+        r_onb_no_tok = requests.post(
+            f"{base}/api/onboarding",
+            json={"action": "install_ffmpeg", "consent": True},
+            headers={"Origin": hosted_origin},
+            timeout=5,
+        )
+        assert r_onb_no_tok.status_code == 401
+        assert r_onb_no_tok.json().get("code") == "companion_token_invalid"
+
+        r_onb_consent = requests.post(
+            f"{base}/api/onboarding",
+            json={"action": "install_ffmpeg", "consent": False},
+            headers={"Origin": hosted_origin, "X-Fightcade-Lab-Token": tok},
+            timeout=5,
+        )
+        assert r_onb_consent.status_code == 400
 
         # Cross-origin onboarding metadata save + settings PATCH + Content-Type 415 enforcement
         r_onb_save = requests.post(

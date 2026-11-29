@@ -13,7 +13,8 @@ async function loadHomeWorkbench() {
       state.auth.has_byoc = data.has_byoc;
     }
     if (data.capabilities) {
-      state.capabilities = { ...state.capabilities, ...data.capabilities };
+      if (typeof mergeCapabilities === "function") mergeCapabilities(data.capabilities);
+      else state.capabilities = { ...state.capabilities, ...data.capabilities };
     }
     const activeGoals = (data.focus_goals && data.focus_goals.active) || [];
     state.focusGoals = activeGoals;
@@ -47,8 +48,47 @@ function renderHomeWorkbench() {
   // ---- SECTION 1: LATEST MATCH HERO & FIRST-RUN WIZARD ----
   let heroHtml = "";
   const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  const linkState = typeof getCompanionLinkState === "function" ? getCompanionLinkState() : (localWorkbench ? "bound_healthy" : "offline_new");
+  const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
+
+  // Compact desktop Companion linkage banner when BYOC latest_match is shown while Companion needs action
+  let homeLinkBannerHtml = "";
+  if (isHostedMode() && state.auth.authenticated && !localWorkbench && latest) {
+    const displayName = (state.auth.user && state.auth.user.discord_username) || d.username || "this account";
+    if (linkState === "outdated") {
+      const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
+      const ctaText = rangeTxt ? `Update Companion (${rangeTxt}) →` : "Update Companion →";
+      homeLinkBannerHtml = `
+        <div class="home-link-banner">
+          <span>Your local Windows Companion${state.companionVersion ? ` (v${esc(state.companionVersion)})` : ""} needs an update for Replay Takeover.</span>
+          <a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">${esc(ctaText)}</a>
+        </div>
+      `;
+    } else if (linkState === "mismatch") {
+      homeLinkBannerHtml = `
+        <div class="home-link-banner">
+          <span>Your local Companion is signed into a different account. Reconnect to switch to ${esc(displayName)}.</span>
+          <a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion</a>
+        </div>
+      `;
+    } else if (linkState === "stale_token") {
+      homeLinkBannerHtml = `
+        <div class="home-link-banner">
+          <span>Your Companion pairing expired or was rotated. Reconnect once to restore local Replay Studio and Takeover.</span>
+          <a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion</a>
+        </div>
+      `;
+    } else if (linkState === "reachable_unbound") {
+      homeLinkBannerHtml = `
+        <div class="home-link-banner">
+          <span>Fightcade Lab Companion is running on this PC. Connect once to unlock local matches and 1-click Replay Takeover.</span>
+          <a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>
+        </div>
+      `;
+    }
+  }
+
   if (isHostedMode() && (!state.auth.authenticated || (!localWorkbench && !latest))) {
-    const releasesHref = esc(safeHref(`${GITHUB_REPO_URL}/releases`));
     const mobile = typeof isMobileDevice === "function" ? isMobileDevice() : false;
     if (!state.auth.authenticated) {
       const signedOutSecondaryCta = mobile
@@ -77,13 +117,6 @@ function renderHomeWorkbench() {
     }
 
     const displayName = (state.auth.user && state.auth.user.discord_username) || d.username || "Player";
-    const reachable = Boolean(!mobile && state.companionBridge && state.companionBridge.reachable);
-    const mismatch = Boolean(!mobile && state.companionAccountMismatch);
-    const hasCompanion = Boolean(
-      (state.auth && state.auth.has_companion) ||
-      (state.auth && state.auth.user && state.auth.user.has_companion) ||
-      d.has_companion
-    );
     const hasByoc = Boolean((state.auth && state.auth.has_byoc) || d.has_byoc || state.hostedByocConnected);
     const clipsCta = Number(pulse.notes_total || 0) > 0
       ? `<button class="sm" onclick="navigateTo('notes')">Open My Shared Clips →</button>`
@@ -91,12 +124,12 @@ function renderHomeWorkbench() {
 
     let hostedActions = "";
     let heroMetaText = "";
-    if (mobile) {
+    if (linkState === "mobile_cloud" || mobile) {
       const mobileSyncCta = !hasByoc
         ? `<button class="primary sm" onclick="navigateTo('matches')">Looking for your replays? Set up Mobile Sync →</button>`
         : "";
       hostedActions = `<div class="hero-actions">${mobileSyncCta}${clipsCta}</div>`;
-      heroMetaText = "Your shared moments, playlists, and coaching replies stay accessible here. Link your own free cloud storage in the desktop Companion to stream full 60fps replays on mobile.";
+      heroMetaText = "Your shared moments, playlists, and coaching replies stay accessible here. Link your own free cloud storage in the Windows Companion on your PC to stream full 60fps replays on mobile.";
     } else {
       const byocSetupCta = !hasByoc
         ? `<button class="sm" onclick="navigateTo('matches')">Set up mobile replay sync →</button>`
@@ -106,21 +139,21 @@ function renderHomeWorkbench() {
       const uriFallback = state.companionUriRegistered === false
         ? ` If the button doesn't open, right-click the Fightcade Lab tray icon and choose Pair Browser.`
         : "";
-      if (state.companionOutdated) {
+      if (linkState === "outdated") {
         const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
         const ctaText = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
         companionCta = `<a class="btn-link primary sm" href="${releasesHref}" target="_blank" rel="noopener">${esc(ctaText)}</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your installed Windows Companion is outdated. Install the latest version to reconnect Replay Studio and Takeover.</div>`;
-      } else if (mismatch) {
+      } else if (linkState === "mismatch") {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion for ${esc(displayName)}</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your local Companion is connected to a different account. Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>`;
-      } else if (state.companionTokenStale) {
+      } else if (linkState === "stale_token") {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Reconnect Companion</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Reconnect needed: your Companion pairing expired or was rotated. Click Reconnect Companion to pair again.${uriFallback}</div>`;
-      } else if (reachable) {
+      } else if (linkState === "reachable_unbound") {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.${uriFallback}</div>`;
-      } else if (hasCompanion) {
+      } else if (linkState === "offline_linked") {
         companionCta = `<a class="btn-link primary sm" href="fightcadelab://pair">Connect Companion</a>`;
         companionHint = `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).${uriFallback}</div>`;
       } else {
@@ -132,6 +165,7 @@ function renderHomeWorkbench() {
     }
 
     heroHtml = `
+      ${homeLinkBannerHtml}
       <div class="hero-card">
         <div class="hero-welcome-grid">
           <div>
@@ -153,13 +187,13 @@ function renderHomeWorkbench() {
     const isDirectLocal = !isHostedMode();
     const missingFast = env.fbneo_found && env.fast_fbneo_found === false;
     const missingFfmpeg = env.ffmpeg_found === false;
-    const installFastBtn = (isDirectLocal && missingFast)
+    const installFastBtn = (localWorkbench && missingFast)
       ? `<button id="btnHomeInstallFastFbneo" type="button" class="sm primary" onclick="installExternalToolFromUi('install_fast_fbneo', this)">Download Fast Capture Engine</button>`
       : "";
-    const installFfmpegBtn = (isDirectLocal && missingFfmpeg)
+    const installFfmpegBtn = (localWorkbench && missingFfmpeg)
       ? `<button id="btnHomeInstallFfmpeg" type="button" class="sm primary" onclick="installExternalToolFromUi('install_ffmpeg', this)">Download FFmpeg</button>`
       : "";
-    const registerUriBtn = (isDirectLocal && env.uri_scheme_registered === false)
+    const registerUriBtn = (localWorkbench && env.uri_scheme_registered === false)
       ? `<button class="sm" onclick="registerCompanionUriFromUi()">⚡ Register fightcadelab:// Links</button>`
       : "";
     const pairBtn = isDirectLocal
@@ -177,6 +211,7 @@ function renderHomeWorkbench() {
         ${isDirectLocal ? `<div style="font-size:11.5px; color:var(--muted); margin-bottom:12px;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>` : ""}
       `;
     heroHtml = `
+      ${homeLinkBannerHtml}
       <div class="hero-card">
         <div class="hero-welcome-grid">
           <div>
@@ -257,6 +292,7 @@ function renderHomeWorkbench() {
     }).join("");
 
     heroHtml = `
+      ${homeLinkBannerHtml}
       <div class="hero-card">
         <div class="hero-top">
           <div>

@@ -1,6 +1,6 @@
 [project]
 name = "fightcade-analysis"
-version = "0.1.7"
+version = "0.1.8"
 description = "Fightcade / fcadefbneo replay telemetry ingestion, motif indexing, regret coaching, and Replay Takeover"
 requires-python = ">=3.11"
 dependencies = [

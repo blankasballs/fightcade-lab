@@ -10,6 +10,8 @@ function isStatusPopoverOpen() {
 
 function _isLocalPopoverMode(caps) {
   if (typeof isCompanionBound === "function" && isCompanionBound()) return true;
+  if (caps && caps.mode === "hosted_web") return false;
+  if (typeof isLocalWorkbenchActive === "function") return isLocalWorkbenchActive();
   return Boolean(caps && caps.mode === "local_companion");
 }
 
@@ -19,6 +21,47 @@ function _isLocalSetupMissing(caps) {
   if (!env || typeof env !== "object") return false;
   if (!("fbneo_found" in env) && !("rom_found" in env) && !("ffmpeg_found" in env)) return false;
   return !env.fbneo_found || !env.rom_found || env.ffmpeg_found === false;
+}
+
+function _resolvePopoverLinkState(caps) {
+  if (typeof getCompanionLinkState === "function") {
+    // Allow standalone unit tests that toggle capabilities.mode directly without BOOT.hosted
+    if (caps && caps.mode === "hosted_web" && !(typeof isCompanionBound === "function" && isCompanionBound())) {
+      const mobile = typeof isMobileDevice === "function" ? isMobileDevice() : false;
+      if (mobile) return "mobile_cloud";
+      if (state.companionOutdated) return "outdated";
+      if (state.companionAccountMismatch) return "mismatch";
+      if (state.companionTokenStale) return "stale_token";
+      if (state.companionBridge && state.companionBridge.reachable) return "reachable_unbound";
+      if (state.auth && state.auth.authenticated === false) return "signed_out";
+      const hasComp = Boolean((state.auth && state.auth.has_companion) || (state.homeData && state.homeData.has_companion));
+      return hasComp ? "offline_linked" : "offline_new";
+    }
+    return getCompanionLinkState();
+  }
+  const isLocal = _isLocalPopoverMode(caps);
+  if (isLocal) {
+    const w = state.watcher || {};
+    const phase = String(w.phase || "idle");
+    const activeJobs = (state.jobs || []).filter(j => ["queued", "running", "paused"].includes(j.state));
+    if (phase === "error") return "bound_error";
+    if (_isLocalSetupMissing(caps)) return "bound_needs_setup";
+    if (typeof isHostedMode === "function" && isHostedMode() && caps && caps.has_cloud_token === false) {
+      return "bound_cloud_unlinked";
+    }
+    if (w.paused || phase === "paused") return "bound_paused";
+    if (activeJobs.length > 0 || ["in_match", "waiting_replay", "scanning"].includes(phase)) return "bound_busy";
+    return "bound_healthy";
+  }
+  const mobile = typeof isMobileDevice === "function" ? isMobileDevice() : false;
+  if (mobile) return "mobile_cloud";
+  if (state.companionOutdated) return "outdated";
+  if (state.companionAccountMismatch) return "mismatch";
+  if (state.companionTokenStale) return "stale_token";
+  if (state.companionBridge && state.companionBridge.reachable) return "reachable_unbound";
+  if (state.auth && state.auth.authenticated === false) return "signed_out";
+  const hasComp = Boolean((state.auth && state.auth.has_companion) || (state.homeData && state.homeData.has_companion));
+  return hasComp ? "offline_linked" : "offline_new";
 }
 
 function _formatPopoverJobTitle(job) {
@@ -119,61 +162,79 @@ function updateStatusPillUi() {
   const brandDot = document.getElementById("statusDot");
   if (!pill || !pillDot || !pillTxt) return;
 
-  const isLocal = _isLocalPopoverMode(caps);
+  const linkState = _resolvePopoverLinkState(caps);
   const phase = String(w.phase || "idle");
-  const isErr = isLocal && phase === "error";
-  const setupMissing = _isLocalSetupMissing(caps);
-  const isBusy = isLocal && (
-    setupMissing || activeJobs.length > 0 || ["in_match", "waiting_replay", "scanning"].includes(phase)
-  );
 
-  pill.classList.toggle("busy", isBusy && !isErr);
-  pill.classList.toggle("err", isErr);
-  pillDot.classList.toggle("busy", isBusy && !isErr);
-  pillDot.classList.toggle("err", isErr);
-  if (brandDot) {
-    brandDot.classList.toggle("busy", isBusy && !isErr);
-    brandDot.classList.toggle("err", isErr);
-  }
+  const isErr = linkState === "bound_error";
+  const isOffline = ["offline_linked", "offline_new", "mobile_cloud", "signed_out"].includes(linkState);
+  const isBusy = !isErr && !isOffline && linkState !== "bound_healthy";
 
-  if (!isLocal) {
-    if (state.companionOutdated) {
-      pill.classList.add("busy");
-      pillDot.classList.add("busy");
-      pillTxt.textContent = "Update Needed";
-      return;
-    }
-    if (state.companionAccountMismatch) {
-      pillTxt.textContent = "Reconnect Companion";
-      return;
-    }
-    if (state.companionTokenStale) {
-      pillTxt.textContent = "Reconnect Needed";
-      return;
-    }
-    if (state.companionBridge && state.companionBridge.reachable) {
-      pillTxt.textContent = "Connect Companion";
-      return;
-    }
-    const pairedOnline = Boolean(caps.companion_paired && caps.can_takeover);
-    pillTxt.textContent = pairedOnline ? "Companion Ready" : "Companion Offline";
+  const applyDotClasses = (el) => {
+    if (!el || !el.classList) return;
+    el.classList.toggle("busy", isBusy);
+    el.classList.toggle("err", isErr);
+    el.classList.toggle("offline", isOffline);
+  };
+  applyDotClasses(pill);
+  applyDotClasses(pillDot);
+  applyDotClasses(brandDot);
+
+  if (linkState === "mobile_cloud") {
+    pillTxt.textContent = "Mobile";
     return;
   }
-
-  if (isErr) {
+  if (linkState === "outdated") {
+    pillTxt.textContent = "Update Needed";
+    return;
+  }
+  if (linkState === "mismatch") {
+    pillTxt.textContent = "Reconnect Companion";
+    return;
+  }
+  if (linkState === "stale_token") {
+    pillTxt.textContent = "Reconnect Needed";
+    return;
+  }
+  if (linkState === "reachable_unbound") {
+    pillTxt.textContent = "Connect Companion";
+    return;
+  }
+  if (linkState === "offline_linked" || linkState === "offline_new" || linkState === "signed_out") {
+    pillTxt.textContent = "Companion Offline";
+    return;
+  }
+  if (linkState === "bound_error") {
     pillTxt.textContent = "Attention";
-  } else if (setupMissing) {
+    return;
+  }
+  if (linkState === "bound_needs_setup") {
     pillTxt.textContent = "Needs Setup";
-  } else if (phase === "in_match") {
-    pillTxt.textContent = "In Match";
-  } else if (phase === "scanning" || phase === "waiting_replay") {
-    pillTxt.textContent = "Processing...";
-  } else if (activeJobs.length > 0) {
-    const j0 = activeJobs[0];
-    pillTxt.textContent = j0.progress_total > 0
-      ? `Rendering ${j0.progress_done}/${j0.progress_total}`
-      : "Working...";
-  } else if (w.running) {
+    return;
+  }
+  if (linkState === "bound_cloud_unlinked") {
+    pillTxt.textContent = "Reconnect Cloud";
+    return;
+  }
+  if (linkState === "bound_paused") {
+    pillTxt.textContent = "Paused";
+    return;
+  }
+  if (linkState === "bound_busy") {
+    if (phase === "in_match") {
+      pillTxt.textContent = "In Match";
+    } else if (phase === "scanning" || phase === "waiting_replay") {
+      pillTxt.textContent = "Processing...";
+    } else if (activeJobs.length > 0) {
+      const j0 = activeJobs[0];
+      pillTxt.textContent = j0.progress_total > 0
+        ? `Rendering ${j0.progress_done}/${j0.progress_total}`
+        : "Working...";
+    } else {
+      pillTxt.textContent = "Working...";
+    }
+    return;
+  }
+  if (w.running || w.enabled) {
     pillTxt.textContent = "Watching";
   } else {
     pillTxt.textContent = "Companion Ready";
@@ -237,23 +298,59 @@ function _renderPopoverDiagnosticsControlsHtml() {
   `;
 }
 
+function _renderHostedDiagnosticsDisclosureHtml() {
+  const hostedDiagOpen = Boolean(_popDiagnosticsOpen);
+  return `
+    <div class="pop-section">
+      <button type="button" class="pop-disclosure-btn" aria-expanded="${hostedDiagOpen ? "true" : "false"}" onclick="togglePopoverDiagnostics(event)">
+        <span>${hostedDiagOpen ? "▾" : "▸"} Setup &amp; Diagnostics</span>
+      </button>
+      ${hostedDiagOpen ? `<div class="pop-diag-body" onclick="event.stopPropagation()">${_renderPopoverDiagnosticsControlsHtml()}</div>` : ""}
+    </div>
+  `;
+}
+
 function buildStatusPopoverHtml() {
   const w = state.watcher || {};
   const caps = state.capabilities || {};
-  const isLocal = _isLocalPopoverMode(caps);
+  const linkState = _resolvePopoverLinkState(caps);
+  const isLocal = linkState.startsWith("bound_");
   const activityHtml = _renderPopoverActivitySection(state.jobs || []);
 
-  // HOSTED WEB MODE (UNBOUND)
+  // HOSTED WEB MODE (UNBOUND OR MOBILE)
   if (!isLocal) {
-    const reachable = Boolean(state.companionBridge && state.companionBridge.reachable);
-    const mismatch = Boolean(state.companionAccountMismatch);
     const displayName = (state.auth && state.auth.user && state.auth.user.discord_username) || "this account";
-    const pairedOnline = Boolean(caps.companion_paired && caps.can_takeover);
     const uriFallbackHint = state.companionUriRegistered === false
       ? `<div style="font-size:11px; color:var(--muted); margin-top:6px; line-height:1.35;">If the button doesn't open, right-click the Fightcade Lab tray icon and choose Pair Browser.</div>`
       : "";
+    const hostedDiagHtml = _renderHostedDiagnosticsDisclosureHtml();
 
-    if (state.companionOutdated) {
+    if (linkState === "mobile_cloud") {
+      const hasByoc = Boolean((state.auth && state.auth.has_byoc) || state.hostedByocConnected);
+      const bucketLabel = state.hostedByocBucket || "Connected";
+      const mobileSummary = hasByoc
+        ? "Viewing synced replays, notes, and playlists on mobile."
+        : "Your shared moments and playlists stay accessible here. Set up Mobile Replay Sync on your Windows PC to stream full 60fps sets.";
+      const syncRightHtml = hasByoc
+        ? `<span class="env-ok" style="font-size:12px;">● ${esc(bucketLabel)}</span>`
+        : `<button type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); closeStatusPopover(); navigateTo('matches')">Setup Steps →</button>`;
+      return `
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="font-size:13.5px;">Mobile Mode</strong>
+          <span class="pill ${hasByoc ? "ready" : "unproc"}">${hasByoc ? "● Synced" : "○ Cloud"}</span>
+        </div>
+        <div class="pop-summary">${esc(mobileSummary)}</div>
+        <div class="pop-section">
+          <div class="pop-kv-row">
+            <span class="pop-kv-label">Mobile Replay Sync</span>
+            ${syncRightHtml}
+          </div>
+        </div>
+        ${hostedDiagHtml}
+      `;
+    }
+
+    if (linkState === "outdated") {
       const rangeTxt = typeof formatCompanionUpdateRange === "function" ? formatCompanionUpdateRange() : "";
       const ctaLabel = rangeTxt ? `Update Windows Companion (${rangeTxt}) →` : "Update Windows Companion →";
       const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
@@ -266,10 +363,11 @@ function buildStatusPopoverHtml() {
         <div class="pop-section">
           <a class="btn-link sm primary" style="width:100%; justify-content:center;" href="${releasesHref}" target="_blank" rel="noopener">${esc(ctaLabel)}</a>
         </div>
+        ${hostedDiagHtml}
       `;
     }
 
-    if (mismatch) {
+    if (linkState === "mismatch") {
       return `
         <div class="row-between" style="margin-bottom:6px;">
           <strong style="font-size:13.5px;">Desktop Companion</strong>
@@ -281,10 +379,11 @@ function buildStatusPopoverHtml() {
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
           ${uriFallbackHint}
         </div>
+        ${hostedDiagHtml}
       `;
     }
 
-    if (state.companionTokenStale) {
+    if (linkState === "stale_token") {
       return `
         <div class="row-between" style="margin-bottom:6px;">
           <strong style="font-size:13.5px;">Desktop Companion</strong>
@@ -296,10 +395,11 @@ function buildStatusPopoverHtml() {
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
           ${uriFallbackHint}
         </div>
+        ${hostedDiagHtml}
       `;
     }
 
-    if (reachable && !pairedOnline) {
+    if (linkState === "reachable_unbound") {
       return `
         <div class="row-between" style="margin-bottom:6px;">
           <strong style="font-size:13.5px;">Desktop Companion</strong>
@@ -311,41 +411,28 @@ function buildStatusPopoverHtml() {
           <div style="font-size:11px; color:var(--muted-dim); margin-top:6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
           ${uriFallbackHint}
         </div>
+        ${hostedDiagHtml}
       `;
     }
 
-    const badgeHtml = pairedOnline
-      ? `<span class="pill ready">● Connected</span>`
-      : `<span class="pill unproc">○ Offline</span>`;
-    const summaryTxt = pairedOnline
-      ? "Paired with your local Windows Companion. Replay Takeover is ready."
+    const summaryTxt = linkState === "offline_linked"
+      ? "Your account has a linked Companion. Start it from your Windows tray or Start Menu to review local matches and launch Replay Takeover."
       : "Install and connect the Windows Companion to review local matches and launch 1-click Replay Takeover.";
-    const actionsHtml = !pairedOnline
-      ? `
-        <div class="pop-section">
-          <div class="row" style="gap:8px;">
-            <button type="button" class="sm primary" onclick="event.stopPropagation(); closeStatusPopover(); openCompanionModal('Replay Takeover', null, { signInRequired: false })">Open Setup Guide →</button>
-            <a class="btn-link sm" href="${esc(safeHref(`${GITHUB_REPO_URL}/releases`))}" target="_blank" rel="noopener">Download Companion</a>
-          </div>
-          <div style="font-size:11px; color:var(--muted-dim); margin-top:8px; line-height:1.35;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>
-        </div>
-      `
-      : "";
-
-    const hostedDiagOpen = Boolean(_popDiagnosticsOpen);
-    const hostedDiagHtml = `
+    const actionsHtml = `
       <div class="pop-section">
-        <button type="button" class="pop-disclosure-btn" aria-expanded="${hostedDiagOpen ? "true" : "false"}" onclick="togglePopoverDiagnostics(event)">
-          <span>${hostedDiagOpen ? "▾" : "▸"} Setup &amp; Diagnostics</span>
-        </button>
-        ${hostedDiagOpen ? `<div class="pop-diag-body" onclick="event.stopPropagation()">${_renderPopoverDiagnosticsControlsHtml()}</div>` : ""}
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <button type="button" class="sm primary" onclick="event.stopPropagation(); closeStatusPopover(); openCompanionModal('Replay Takeover', null, { signInRequired: false })">Open Setup Guide →</button>
+          <a class="btn-link sm" href="${esc(safeHref(`${GITHUB_REPO_URL}/releases`))}" target="_blank" rel="noopener">Download Companion</a>
+          <button id="btnPopCheckAgain" type="button" class="sm" onclick="event.stopPropagation(); recheckCompanionFromPopover(this)">Check Again</button>
+        </div>
+        <div style="font-size:11px; color:var(--muted-dim); margin-top:8px; line-height:1.35;">Already running in your tray? Make sure your browser allowed local device access for fightcadelab.com (Brave users: allow Shields for this site).</div>
       </div>
     `;
 
     return `
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:13.5px;">Desktop Companion</strong>
-        ${badgeHtml}
+        <span class="pill unproc">○ Offline</span>
       </div>
       <div class="pop-summary">${esc(summaryTxt)}</div>
       ${activityHtml}
@@ -354,11 +441,12 @@ function buildStatusPopoverHtml() {
     `;
   }
 
-  // LOCAL COMPANION MODE
+  // LOCAL / BOUND COMPANION MODE
   const env = caps.environment || {};
   const cache = caps.disk_cache || { total_gb: 0, cap_gb: 5.0, match_count: 0, protected_count: 0 };
   const activeJobs = (state.jobs || []).filter(j => ["queued", "running", "paused"].includes(j.state));
   const phase = String(w.phase || "idle");
+  const isPaused = Boolean(w.paused || phase === "paused");
   const setupMissing = _isLocalSetupMissing(caps);
   const canRender = Boolean(caps.can_render);
 
@@ -366,14 +454,22 @@ function buildStatusPopoverHtml() {
   let statusPillCls = "ready";
   let summaryText = "Ready for replay review and Takeover.";
 
-  if (phase === "error") {
+  if (linkState === "bound_error") {
     statusPillLabel = "Error";
     statusPillCls = "err";
     summaryText = w.message || "Desktop Companion hit an error. Check Setup & Diagnostics below.";
-  } else if (setupMissing) {
+  } else if (linkState === "bound_needs_setup") {
     statusPillLabel = "Needs Setup";
     statusPillCls = "busy";
     summaryText = "Finish setup below to enable replay processing and Takeover.";
+  } else if (linkState === "bound_cloud_unlinked") {
+    statusPillLabel = "Reconnect Cloud";
+    statusPillCls = "busy";
+    summaryText = "Your local Companion is connected, but cloud sync needs re-linking to this account.";
+  } else if (linkState === "bound_paused") {
+    statusPillLabel = "Paused";
+    statusPillCls = "busy";
+    summaryText = "Watcher is paused. Resume to auto-capture finished Fightcade matches.";
   } else if (phase === "in_match") {
     statusPillLabel = "In Match";
     statusPillCls = "busy";
@@ -405,6 +501,7 @@ function buildStatusPopoverHtml() {
   // Cloud Sharing key-value row (shown at top level ONLY when disconnected; healthy state uses Diagnostics link)
   const cloudConnected = Boolean(caps.has_cloud_token);
   const isDirectLocal = !isHostedMode();
+  const isBoundHosted = typeof isCompanionBound === "function" && isCompanionBound();
   const reconnectAction = isDirectLocal
     ? `<button type="button" class="link-btn" onclick="event.stopPropagation(); pairLocalCompanionWithBrowser()">Reconnect Cloud Account</button>`
     : `<a class="link-btn" href="fightcadelab://pair" onclick="event.stopPropagation();">Reconnect Cloud Account</a>`;
@@ -421,6 +518,20 @@ function buildStatusPopoverHtml() {
         </span>
       </div>
       <div style="font-size:11px; color:var(--muted-dim); margin:2px 0 6px; line-height:1.35;">Your browser may ask permission to connect to the local Fightcade Lab Companion. Click Allow.</div>
+    `
+    : "";
+
+  // Watcher pause/resume row (shown when watcher is active or paused)
+  const showWatcherRow = Boolean(w.running || w.enabled || isPaused);
+  const watcherRowHtml = showWatcherRow
+    ? `
+      <div class="pop-kv-row">
+        <span class="pop-kv-label">Match Watcher</span>
+        <span class="row" style="gap:8px; flex-wrap:nowrap;">
+          <span style="font-size:12px; color:${isPaused ? "var(--amber-fg)" : "var(--muted)"};">${isPaused ? "Paused" : "Active"}</span>
+          <button id="btnPopToggleWatcherPause" type="button" class="sm" style="padding:3px 9px; font-size:11.5px;" onclick="event.stopPropagation(); toggleWatcherPauseFromPopover(this)">${isPaused ? "Resume" : "Pause"}</button>
+        </span>
+      </div>
     `
     : "";
 
@@ -468,14 +579,17 @@ function buildStatusPopoverHtml() {
   const fbneoText = env.fbneo_found ? (env.fast_fbneo_found ? "Fast Engine ✓" : "Stock FBNeo ✓") : "Not found";
   const romText = env.rom_found ? "Detected ✓" : "Check fcadefbneo.ini";
   const showMissingFfmpeg = env.ffmpeg_found === false;
-  const popInstallFastBtn = (isDirectLocal && env.fbneo_found && env.fast_fbneo_found === false)
+  const popInstallFastBtn = (isLocal && env.fbneo_found && env.fast_fbneo_found === false)
     ? `<button id="btnPopInstallFastFbneo" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); installExternalToolFromUi('install_fast_fbneo', this)">Download Fast Capture Engine</button>`
     : "";
-  const popInstallFfmpegBtn = (isDirectLocal && showMissingFfmpeg)
+  const popInstallFfmpegBtn = (isLocal && showMissingFfmpeg)
     ? `<button id="btnPopInstallFfmpeg" type="button" class="sm primary" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); installExternalToolFromUi('install_ffmpeg', this)">Download FFmpeg</button>`
     : "";
-  const popRegisterUriBtn = (isDirectLocal && env.uri_scheme_registered === false)
+  const popRegisterUriBtn = (isLocal && env.uri_scheme_registered === false)
     ? `<button id="btnPopRegisterUri" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); registerCompanionUriFromUi()">Register fightcadelab:// Links</button>`
+    : "";
+  const disconnectCompBtn = isBoundHosted
+    ? `<button id="btnPopDisconnectCompanion" type="button" class="sm danger" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); closeStatusPopover(); disconnectCompanionFromUi()">Disconnect Companion</button>`
     : "";
   const diagBodyHtml = diagOpen
     ? `
@@ -486,8 +600,9 @@ function buildStatusPopoverHtml() {
         ${popInstallFastBtn}
         ${popInstallFfmpegBtn}
         ${popRegisterUriBtn}
-        ${(isDirectLocal && canRender) ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Process Latest Match</button>` : ""}
+        ${(isLocal && canRender) ? `<button id="btnPopScan" type="button" class="sm" style="margin-top:8px; width:100%;" onclick="event.stopPropagation(); triggerScanLatestFromPopover()">Process Latest Match</button>` : ""}
         ${_renderPopoverDiagnosticsControlsHtml()}
+        ${disconnectCompBtn}
         ${cloudConnected ? `<div style="margin-top:8px; text-align:right;">${reconnectAction}</div>` : ""}
       </div>
     `
@@ -533,6 +648,7 @@ function buildStatusPopoverHtml() {
     ${activityHtml}
     <div class="pop-section">
       ${cloudDisconnectedRowHtml}
+      ${watcherRowHtml}
       <div class="pop-kv-row">
         <span class="pop-kv-label">Mobile Replay Sync</span>
         ${byocRightHtml}
@@ -603,6 +719,51 @@ async function triggerScanLatestFromPopover() {
     toast("Processing failed: " + err.message);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Process Latest Match"; }
+  }
+}
+
+async function toggleWatcherPauseFromPopover(btnEl = null) {
+  const w = state.watcher || {};
+  const nextPaused = !(w.paused || String(w.phase || "") === "paused");
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await api("/api/watcher/pause", {
+      method: "POST",
+      body: JSON.stringify({ paused: nextPaused }),
+    });
+    if (res && res.watcher && typeof res.watcher === "object") {
+      state.watcher = res.watcher;
+    } else if (state.watcher) {
+      state.watcher.paused = nextPaused;
+      state.watcher.phase = nextPaused ? "paused" : "idle";
+    }
+    updateStatusPillUi();
+    renderStatusPopover();
+    toast(nextPaused ? "Match watcher paused" : "Match watcher resumed");
+  } catch (err) {
+    toast("Could not update watcher: " + err.message);
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+async function recheckCompanionFromPopover(btnEl = null) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "Checking...";
+  }
+  try {
+    if (typeof probeLocalCompanion === "function") {
+      await probeLocalCompanion({ forceHydrate: true });
+    }
+    updateStatusPillUi();
+    renderStatusPopover();
+  } catch (_) {
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = "Check Again";
+    }
   }
 }
 

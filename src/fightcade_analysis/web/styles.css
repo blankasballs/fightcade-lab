@@ -199,6 +199,7 @@ button.is-busy:disabled {
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); display: inline-block; flex: 0 0 auto; }
 .dot.busy { background: var(--amber); animation: pulse 1.2s infinite; }
 .dot.err { background: var(--rose); }
+.dot.offline { background: var(--muted-dim); }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 .nav-seg {
@@ -228,6 +229,46 @@ button.is-busy:disabled {
 }
 .status-pill.busy { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.5); color: var(--amber-fg); }
 .status-pill.err { background: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.5); color: var(--rose-fg); }
+.status-pill.offline { background: var(--surface-inset); border-color: var(--border); color: var(--muted); }
+.parent-quote-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border-left: 2px solid var(--border-strong, var(--accent));
+  background: var(--surface-inset);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.parent-quote-bar-arrow {
+  flex: 0 0 auto;
+  color: var(--muted-dim);
+  font-weight: 700;
+}
+.parent-quote-bar-text {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.home-link-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  font-size: 12.5px;
+  color: var(--text);
+}
 .status-popover {
   position: fixed; right: 12px; top: 76px; width: 360px; max-width: calc(100vw - 24px);
   max-height: calc(100vh - 92px); overflow-y: auto; overscroll-behavior: contain;

@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
@@ -36,16 +37,17 @@ from xml.sax.saxutils import escape as xml_escape
 import requests
 
 from fightcade_analysis.annotations import create_annotation, list_annotations, update_annotation
-from fightcade_analysis.companion_bridge import get_cloud_base_url, get_cloud_token
+from fightcade_analysis.companion_bridge import clear_cloud_token, get_cloud_base_url, get_cloud_token
 from fightcade_analysis.env_config import DEFAULT_DATA_DIR
 from fightcade_analysis.fetch_replays import DEFAULT_UA
 from fightcade_analysis.round_renderer import mobile_manifest_path
 
 R2_ACCOUNT_ID_RE = re.compile(r"^[a-f0-9]{32}$", re.IGNORECASE)
 R2_ENDPOINT_URL_RE = re.compile(
-    r"^https://([a-f0-9]{32})(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com(?:/([a-z0-9][a-z0-9-]{1,61}[a-z0-9]))?/?$",
+    r"^https://([a-f0-9]{32})(?:\.(eu|fedramp))?\.r2\.cloudflarestorage\.com(?:/([a-z0-9][a-z0-9-]{1,61}[a-z0-9]))?/?$",
     re.IGNORECASE,
 )
+VALID_R2_JURISDICTIONS = frozenset({"", "eu", "fedramp"})
 R2_SETUP_DASHBOARD_URL = "https://dash.cloudflare.com/?to=/:account/r2/overview"
 R2_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 R2_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -63,6 +65,18 @@ MAX_MANIFEST_BYTES: int = 256 * 1024
 
 _BYOC_LOCK = threading.Lock()
 _SYNC_STATE_LOCK = threading.Lock()
+_CLOUD_BYOC_CACHE_LOCK = threading.Lock()
+_CLOUD_BYOC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_CLOUD_BYOC_CACHE_TTL_S: float = 60.0
+
+
+def invalidate_cloud_byoc_cache(data_dir: Path | None = None) -> None:
+    """Invalidate cached cloud `/api/byoc/status` lookups (called on connect, disconnect, sync, or account switch)."""
+    with _CLOUD_BYOC_CACHE_LOCK:
+        if data_dir is None:
+            _CLOUD_BYOC_CACHE.clear()
+        else:
+            _CLOUD_BYOC_CACHE.pop(str(data_dir.resolve()), None)
 _SYNC_RUNTIME: dict[str, Any] = {
     "syncing": False,
     "last_error": None,
@@ -94,17 +108,32 @@ class ByocCloudAuthError(ByocError):
 # Strict Validation & Masking Helpers
 # ---------------------------------------------------------------------------
 
-def extract_r2_account_id(raw: Any) -> tuple[str, str | None]:
-    """Extract a validated 32-hex Account ID (and optional bucket path segment) from raw ID or S3 Endpoint URL."""
+def extract_r2_account_details(raw: Any) -> tuple[str, str | None, str]:
+    """Extract `(account_id, optional_bucket, jurisdiction)` from raw 32-hex ID or S3 Endpoint URL."""
     clean = str(raw or "").strip()
     if R2_ACCOUNT_ID_RE.match(clean):
-        return clean.lower(), None
+        return clean.lower(), None, ""
     m = R2_ENDPOINT_URL_RE.match(clean)
     if m:
         acct = m.group(1).lower()
-        bucket = m.group(2).lower() if m.group(2) else None
-        return acct, bucket
+        jur = (m.group(2) or "").lower()
+        bucket = m.group(3).lower() if m.group(3) else None
+        return acct, bucket, jur
     raise ValueError("account_id must be a valid 32-character hexadecimal Storage Account ID or S3 Endpoint URL")
+
+
+def extract_r2_account_id(raw: Any) -> tuple[str, str | None]:
+    """Extract a validated 32-hex Account ID (and optional bucket path segment) from raw ID or S3 Endpoint URL."""
+    acct, bucket, _jur = extract_r2_account_details(raw)
+    return acct, bucket
+
+
+def _r2_host(account_id: str, jurisdiction: str = "") -> str:
+    acct = validate_account_id(account_id)
+    jur = str(jurisdiction or "").strip().lower()
+    if jur not in VALID_R2_JURISDICTIONS:
+        raise ValueError(f"Unsupported storage jurisdiction: {jurisdiction!r}")
+    return f"{acct}.{jur}.r2.cloudflarestorage.com" if jur else f"{acct}.r2.cloudflarestorage.com"
 
 
 def validate_account_id(raw: Any) -> str:
@@ -209,6 +238,7 @@ def sign_r2_request(
     payload: bytes = b"",
     extra_headers: dict[str, str] | None = None,
     now: datetime | None = None,
+    jurisdiction: str = "",
 ) -> tuple[str, dict[str, str]]:
     """Sign an S3-compatible R2 HTTP request with AWS SigV4 and return `(url, headers)`."""
     acct = validate_account_id(account_id)
@@ -223,7 +253,7 @@ def sign_r2_request(
     region = "auto"
     service = "s3"
 
-    host = f"{acct}.r2.cloudflarestorage.com"
+    host = _r2_host(acct, jurisdiction)
     if key:
         clean_key = validate_byoc_key(key)
         encoded_key = "/".join(_rfc3986_quote(seg) for seg in clean_key.split("/"))
@@ -333,19 +363,52 @@ def _http_client(session: requests.Session | None) -> Any:
     return session if session is not None else requests
 
 
+def _parse_s3_error_xml(xml_text: str) -> tuple[str, str]:
+    txt = str(xml_text or "")
+    m_code = re.search(r"<Code>([^<]{1,120})</Code>", txt, re.IGNORECASE)
+    m_msg = re.search(r"<Message>([^<]{1,300})</Message>", txt, re.IGNORECASE)
+    return (
+        m_code.group(1).strip() if m_code else "",
+        m_msg.group(1).strip() if m_msg else "",
+    )
+
+
+def _format_s3_400_message(code: str, message: str) -> str:
+    c = (code or "").strip()
+    m = (message or "").strip()
+    cl = c.lower()
+    if "requesttimeskewed" in cl or "clock" in m.lower():
+        return "System clock skew detected by cloud storage. Sync your Windows date/time and try again."
+    if "invalidaccesskeyid" in cl or "signaturedoesnotmatch" in cl or "authorization" in cl:
+        return "Invalid Access Key ID or Secret Access Key format. Re-copy both values from the Token Created screen."
+    if "nosuchbucket" in cl:
+        return "Storage bucket was not found. Double-check the Bucket Name and endpoint region."
+    if "illegal" in cl or "region" in cl or "jurisdiction" in m.lower():
+        return "Endpoint jurisdiction mismatch. Paste the exact S3 Endpoint URL from your bucket settings."
+    if c and m:
+        return f"Storage bucket check failed ({c}: {m})."
+    if c:
+        return f"Storage bucket check failed ({c})."
+    if m:
+        return f"Storage bucket check failed: {m}"
+    return "Storage bucket check failed (HTTP 400). Double-check your Endpoint URL, Bucket Name, and API token values."
+
+
 def head_bucket(
     cfg: dict[str, Any],
     *,
     session: requests.Session | None = None,
     timeout: float = 15.0,
 ) -> bool:
-    """Verify R2 credentials and bucket reachability via S3 `HeadBucket`."""
+    """Verify R2 credentials and bucket reachability via S3 `HeadBucket` (with XML diagnostics on HTTP 400)."""
+    jur = str(cfg.get("jurisdiction") or "")
     url, headers = sign_r2_request(
         method="HEAD",
         account_id=cfg["account_id"],
         bucket_name=cfg["bucket_name"],
         access_key_id=cfg["access_key_id"],
         secret_access_key=cfg["secret_access_key"],
+        jurisdiction=jur,
     )
     try:
         resp = _http_client(session).head(url, headers=headers, timeout=timeout)
@@ -357,6 +420,30 @@ def head_bucket(
         raise ByocError("Cloud storage credentials were rejected (check Storage Account ID, Bucket Name, and API token permissions).", status_code=400)
     if resp.status_code == 404:
         raise ByocError(f"Storage bucket '{cfg['bucket_name']}' was not found.", status_code=400)
+    if resp.status_code == 400:
+        err_code = str((getattr(resp, "headers", None) or {}).get("x-amz-error-code") or "").strip()
+        err_msg = str((getattr(resp, "headers", None) or {}).get("x-amz-error-message") or "").strip()
+        if not err_code and not err_msg:
+            # HEAD responses have no XML body; perform a lightweight ListObjectsV2 (max-keys=0) to inspect S3 XML error
+            try:
+                list_url, list_headers = sign_r2_request(
+                    method="GET",
+                    account_id=cfg["account_id"],
+                    bucket_name=cfg["bucket_name"],
+                    access_key_id=cfg["access_key_id"],
+                    secret_access_key=cfg["secret_access_key"],
+                    query_params={"list-type": "2", "max-keys": "0"},
+                    jurisdiction=jur,
+                )
+                lresp = _http_client(session).get(list_url, headers=list_headers, timeout=timeout)
+                if getattr(lresp, "status_code", 0) == 200:
+                    return True
+                err_code, err_msg = _parse_s3_error_xml(getattr(lresp, "text", ""))
+                if not err_code:
+                    err_code = str((getattr(lresp, "headers", None) or {}).get("x-amz-error-code") or "").strip()
+            except Exception:  # noqa: BLE001
+                pass
+        raise ByocError(_format_s3_400_message(err_code, err_msg), status_code=400)
     raise ByocError(f"Storage bucket check failed (HTTP {resp.status_code}).", status_code=502)
 
 
@@ -382,6 +469,7 @@ def put_bucket_cors(
             "Content-Type": "application/xml",
             "Content-MD5": content_md5,
         },
+        jurisdiction=str(cfg.get("jurisdiction") or ""),
     )
     try:
         resp = _http_client(session).put(url, headers=headers, data=xml_bytes, timeout=timeout)
@@ -427,6 +515,7 @@ def put_object(
         key=clean_key,
         payload=payload,
         extra_headers=extra,
+        jurisdiction=str(cfg.get("jurisdiction") or ""),
     )
     try:
         resp = _http_client(session).put(url, headers=headers, data=payload, timeout=timeout)
@@ -453,6 +542,7 @@ def delete_object(
         access_key_id=cfg["access_key_id"],
         secret_access_key=cfg["secret_access_key"],
         key=clean_key,
+        jurisdiction=str(cfg.get("jurisdiction") or ""),
     )
     try:
         resp = _http_client(session).delete(url, headers=headers, timeout=timeout)
@@ -504,16 +594,86 @@ def _set_sync_runtime(**updates: Any) -> None:
         _SYNC_RUNTIME.update(updates)
 
 
-def get_byoc_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
+def _fetch_cloud_byoc_status_cached(
+    data_dir: Path,
+    *,
+    session: requests.Session | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any] | None:
+    """Fetch and briefly cache Cloud `GET /api/byoc/status` for zero-setup multi-PC presigned BYOC."""
+    cloud_token = get_cloud_token(data_dir)
+    if not cloud_token:
+        return None
+    cache_key = str(data_dir.resolve())
+    now = time.monotonic()
+    if not force_refresh:
+        with _CLOUD_BYOC_CACHE_LOCK:
+            cached = _CLOUD_BYOC_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < _CLOUD_BYOC_CACHE_TTL_S:
+                return dict(cached[1])
+    try:
+        data = _cloud_request(
+            "GET",
+            "/api/byoc/status",
+            cloud_token=cloud_token,
+            session=session,
+            timeout=4.0,
+            data_dir=data_dir,
+        )
+    except ByocError:
+        return None
+    if isinstance(data, dict):
+        with _CLOUD_BYOC_CACHE_LOCK:
+            _CLOUD_BYOC_CACHE[cache_key] = (now, dict(data))
+        return data
+    return None
+
+
+def get_byoc_status(
+    data_dir: Path = DEFAULT_DATA_DIR,
+    *,
+    allow_cloud_fallback: bool = True,
+    session: requests.Session | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
     """Return safe BYOC status summary for UI/API (NEVER exposes secret keys)."""
     cfg = load_byoc_config(data_dir)
     with _SYNC_STATE_LOCK:
         rt = dict(_SYNC_RUNTIME)
 
     if not cfg:
+        if allow_cloud_fallback:
+            cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session, force_refresh=force_refresh)
+            if cloud_st and cloud_st.get("connected"):
+                synced_qids = list(cloud_st.get("synced_quark_ids") or [])
+                synced_matches = list(cloud_st.get("synced_matches") or [])
+                if not synced_qids and synced_matches:
+                    synced_qids = [str(m.get("quark_id") or "") for m in synced_matches if isinstance(m, dict) and m.get("quark_id")]
+                return {
+                    "ok": True,
+                    "connected": True,
+                    "mode": "cloud_presigned",
+                    "provider": "r2",
+                    "setup_dashboard_url": R2_SETUP_DASHBOARD_URL,
+                    "account_id_masked": cloud_st.get("account_id_masked"),
+                    "bucket_name": str(cloud_st.get("bucket_name") or ""),
+                    "access_key_id_masked": cloud_st.get("access_key_id_masked"),
+                    "has_separate_read_token": False,
+                    "cap_gb": float(cloud_st.get("cap_gb") or DEFAULT_BYOC_CAP_GB),
+                    "auto_sync": True,
+                    "used_bytes": int(cloud_st.get("used_bytes") or 0),
+                    "synced_count": int(cloud_st.get("synced_count") or len(synced_qids)),
+                    "synced_quark_ids": sorted(synced_qids),
+                    "synced_matches": synced_matches,
+                    "syncing": bool(rt.get("syncing")),
+                    "last_error": rt.get("last_error"),
+                    "last_sync_at": rt.get("last_sync_at"),
+                    "updated_at": cloud_st.get("updated_at"),
+                }
         return {
             "ok": True,
             "connected": False,
+            "mode": "none",
             "provider": "r2",
             "setup_dashboard_url": R2_SETUP_DASHBOARD_URL,
             "account_id_masked": None,
@@ -536,6 +696,7 @@ def get_byoc_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
     return {
         "ok": True,
         "connected": True,
+        "mode": "local",
         "provider": "r2",
         "setup_dashboard_url": R2_SETUP_DASHBOARD_URL,
         "account_id_masked": mask_account_id(str(cfg.get("account_id") or "")),
@@ -552,6 +713,91 @@ def get_byoc_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
         "last_sync_at": rt.get("last_sync_at"),
         "updated_at": cfg.get("updated_at"),
     }
+
+
+def _presigned_put_object(
+    presigned_url: str,
+    key: str,
+    data_or_path: bytes | Path | str,
+    content_type: str,
+    *,
+    content_encoding: str | None = None,
+    session: requests.Session | None = None,
+    timeout: float = 120.0,
+) -> int:
+    """Upload bytes or a file directly to user's R2 bucket via a Cloud-minted presigned PUT URL."""
+    payload = bytes(data_or_path) if isinstance(data_or_path, (bytes, bytearray)) else Path(data_or_path).read_bytes()
+    headers: dict[str, str] = {"Content-Type": str(content_type), "User-Agent": DEFAULT_UA}
+    if content_encoding:
+        headers["Content-Encoding"] = str(content_encoding)
+    try:
+        resp = _http_client(session).put(presigned_url, headers=headers, data=payload, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ByocError(f"Cloud storage upload failed for {key}: {exc}", status_code=502) from exc
+    if resp.status_code == 403:
+        raise ByocError(
+            "This account uses a Read-Only cloud token; enter your Write token on this PC to upload.",
+            status_code=403,
+            code="byoc_read_only_token",
+        )
+    if resp.status_code not in (200, 201, 204):
+        raise ByocError(f"Cloud storage upload failed for {key} (HTTP {resp.status_code}).", status_code=502)
+    return len(payload)
+
+
+def _presigned_delete_object(
+    presigned_url: str,
+    key: str,
+    *,
+    session: requests.Session | None = None,
+    timeout: float = 30.0,
+) -> bool:
+    """Delete an object directly in user's R2 bucket via a Cloud-minted presigned DELETE URL."""
+    try:
+        resp = _http_client(session).delete(presigned_url, headers={"User-Agent": DEFAULT_UA}, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ByocError(f"Cloud storage delete failed for {key}: {exc}", status_code=502) from exc
+    if resp.status_code in (200, 204, 404):
+        return True
+    if resp.status_code == 403:
+        raise ByocError(
+            "This account uses a Read-Only cloud token; enter your Write token on this PC to manage remote files.",
+            status_code=403,
+            code="byoc_read_only_token",
+        )
+    raise ByocError(f"Cloud storage delete failed for {key} (HTTP {resp.status_code}).", status_code=502)
+
+
+def _request_presigned_urls(
+    endpoint_path: str,
+    keys: list[str],
+    *,
+    cloud_token: str,
+    data_dir: Path,
+    session: requests.Session | None = None,
+) -> dict[str, str]:
+    """Request Cloud-minted presigned PUT/DELETE URLs in <=64-key batches."""
+    all_urls: dict[str, str] = {}
+    clean_keys = [validate_byoc_key(k) for k in keys]
+    for i in range(0, len(clean_keys), 64):
+        chunk = clean_keys[i : i + 64]
+        res = _cloud_request(
+            "POST",
+            endpoint_path,
+            cloud_token=cloud_token,
+            json_body={"keys": chunk},
+            session=session,
+            data_dir=data_dir,
+        )
+        urls_map = res.get("urls") or {}
+        if not isinstance(urls_map, dict):
+            raise ByocError("Cloud presign response missing urls map", status_code=502)
+        for k in chunk:
+            u = str(urls_map.get(k) or "").strip()
+            if not u:
+                raise ByocError(f"Cloud presign response missing URL for {k}", status_code=502)
+            all_urls[k] = u
+    return all_urls
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +821,7 @@ def _cloud_request(
     json_body: dict[str, Any] | None = None,
     session: requests.Session | None = None,
     timeout: float = 30.0,
+    data_dir: Path | None = None,
 ) -> dict[str, Any]:
     url = f"{get_cloud_base_url()}{path}"
     headers = {
@@ -599,6 +846,9 @@ def _cloud_request(
         data = {"ok": False, "error": f"HTTP {resp.status_code}"}
 
     if resp.status_code == 401:
+        if data_dir is not None:
+            clear_cloud_token(data_dir)
+            invalidate_cloud_byoc_cache(data_dir)
         raise ByocCloudAuthError(str(data.get("error") or "Cloud token expired; reconnect your account."))
     if not resp.ok or data.get("ok") is False:
         raise ByocError(
@@ -623,7 +873,9 @@ def connect_byoc(
     cloud_token = _require_cloud_token(data_dir)
     existing = load_byoc_config(data_dir) or {}
 
-    account_id, url_bucket = extract_r2_account_id(payload.get("account_id") or existing.get("account_id"))
+    account_id, url_bucket, jurisdiction = extract_r2_account_details(payload.get("account_id") or existing.get("account_id"))
+    if not jurisdiction and existing.get("account_id") == account_id:
+        jurisdiction = str(existing.get("jurisdiction") or "")
     raw_bucket = str(payload.get("bucket_name") or "").strip()
     if not raw_bucket and url_bucket:
         raw_bucket = url_bucket
@@ -653,6 +905,7 @@ def connect_byoc(
         "schema_version": 1,
         "provider": "r2",
         "account_id": account_id,
+        "jurisdiction": jurisdiction,
         "bucket_name": bucket_name,
         "access_key_id": access_key_id,
         "secret_access_key": secret_access_key,
@@ -689,9 +942,11 @@ def connect_byoc(
             "cap_gb": cap_gb,
         },
         session=session,
+        data_dir=data_dir,
     )
 
     save_byoc_config(cfg_candidate, data_dir=data_dir)
+    invalidate_cloud_byoc_cache(data_dir)
     _set_sync_runtime(last_error=None)
     return get_byoc_status(data_dir)
 
@@ -705,7 +960,22 @@ def update_byoc_settings(
     """Update `auto_sync` and/or `cap_gb` locally and sync `cap_gb` to cloud."""
     cfg = load_byoc_config(data_dir)
     if not cfg:
-        raise ByocNotConnectedError()
+        cloud_st = get_byoc_status(data_dir, session=session)
+        if not cloud_st.get("connected"):
+            raise ByocNotConnectedError()
+        cloud_token = _require_cloud_token(data_dir)
+        if "cap_gb" in payload:
+            new_cap = clamp_cap_gb(payload["cap_gb"], default=float(cloud_st.get("cap_gb", DEFAULT_BYOC_CAP_GB)))
+            _cloud_request(
+                "PUT",
+                "/api/byoc/config",
+                cloud_token=cloud_token,
+                json_body={"cap_gb": new_cap},
+                session=session,
+                data_dir=data_dir,
+            )
+            invalidate_cloud_byoc_cache(data_dir)
+        return get_byoc_status(data_dir, session=session, force_refresh=True)
 
     cap_changed = False
     if "auto_sync" in payload:
@@ -725,10 +995,12 @@ def update_byoc_settings(
                 cloud_token=cloud_token,
                 json_body={"cap_gb": cfg["cap_gb"]},
                 session=session,
+                data_dir=data_dir,
             )
 
     cfg["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save_byoc_config(cfg, data_dir=data_dir)
+    invalidate_cloud_byoc_cache(data_dir)
     return get_byoc_status(data_dir)
 
 
@@ -763,14 +1035,49 @@ def disconnect_byoc(
                             f"/api/byoc/matches/{old_qid}",
                             cloud_token=cloud_token,
                             session=session,
+                            data_dir=data_dir,
                         )
                     except ByocError:
                         pass
                 deleted_remote_matches += 1
+        elif cloud_token:
+            cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session, force_refresh=True)
+            if cloud_st and cloud_st.get("connected"):
+                for sm in cloud_st.get("synced_matches") or []:
+                    if not isinstance(sm, dict):
+                        continue
+                    old_qid = str(sm.get("quark_id") or "")
+                    old_keys = [str(k) for k in (sm.get("keys") or []) if str(k or "").strip()]
+                    if old_keys:
+                        try:
+                            del_urls = _request_presigned_urls(
+                                "/api/byoc/presign-delete",
+                                old_keys,
+                                cloud_token=cloud_token,
+                                data_dir=data_dir,
+                                session=session,
+                            )
+                            for k in old_keys:
+                                _presigned_delete_object(del_urls[k], k, session=session)
+                                deleted_remote_objects += 1
+                        except ByocError:
+                            pass
+                    if old_qid:
+                        try:
+                            _cloud_request(
+                                "DELETE",
+                                f"/api/byoc/matches/{old_qid}",
+                                cloud_token=cloud_token,
+                                session=session,
+                                data_dir=data_dir,
+                            )
+                        except ByocError:
+                            pass
+                        deleted_remote_matches += 1
 
     if cloud_token:
         try:
-            _cloud_request("DELETE", "/api/byoc/config", cloud_token=cloud_token, session=session)
+            _cloud_request("DELETE", "/api/byoc/config", cloud_token=cloud_token, session=session, data_dir=data_dir)
         except ByocError:
             pass
     path = byoc_config_path(data_dir)
@@ -779,8 +1086,9 @@ def disconnect_byoc(
             path.unlink(missing_ok=True)
         except OSError:
             pass
+    invalidate_cloud_byoc_cache(data_dir)
     _set_sync_runtime(syncing=False, last_error=None, active_quark_id=None)
-    status = get_byoc_status(data_dir)
+    status = get_byoc_status(data_dir, allow_cloud_fallback=False)
     status["deleted_remote_objects"] = deleted_remote_objects
     status["deleted_remote_matches"] = deleted_remote_matches
     return status
@@ -897,9 +1205,13 @@ def sync_match_to_byoc(
         raise ValueError(f"Invalid quark_id: {qid!r}")
 
     cfg = load_byoc_config(data_dir)
-    if not cfg:
-        raise ByocNotConnectedError()
     cloud_token = _require_cloud_token(data_dir)
+    use_presigned = cfg is None
+    cloud_st: dict[str, Any] | None = None
+    if use_presigned:
+        cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session, force_refresh=True)
+        if not cloud_st or not cloud_st.get("connected"):
+            raise ByocNotConnectedError()
 
     mf_path = _locate_local_manifest(qid, data_dir)
     rep_dir = mf_path.parent
@@ -948,9 +1260,26 @@ def sync_match_to_byoc(
     # Enforce strict rolling cap_gb BEFORE upload (evicting oldest unprotected remote sets only; never local files!)
     from fightcade_analysis.round_renderer import get_protected_replay_quark_ids
 
-    cap_gb = float(cfg.get("cap_gb", DEFAULT_BYOC_CAP_GB))
+    if use_presigned:
+        assert cloud_st is not None
+        cap_gb = float(cloud_st.get("cap_gb") or DEFAULT_BYOC_CAP_GB)
+        synced_matches = {}
+        for sm in cloud_st.get("synced_matches") or []:
+            if not isinstance(sm, dict) or not sm.get("quark_id"):
+                continue
+            sm_qid = str(sm["quark_id"])
+            synced_matches[sm_qid] = {
+                "synced_at": str(sm.get("synced_at") or ""),
+                "played_at": 0,
+                "total_bytes": int(sm.get("byoc_bytes") or 0),
+                "keys": list(sm.get("keys") or []),
+            }
+    else:
+        assert cfg is not None
+        cap_gb = float(cfg.get("cap_gb", DEFAULT_BYOC_CAP_GB))
+        synced_matches = dict(cfg.get("synced_matches") or {})
+
     cap_bytes = int(cap_gb * BYTES_PER_GB)
-    synced_matches: dict[str, dict[str, Any]] = dict(cfg.get("synced_matches") or {})
     protected_qids = get_protected_replay_quark_ids(data_dir)
     evicted: list[str] = []
 
@@ -971,19 +1300,36 @@ def sync_match_to_byoc(
     )
     while _current_other_bytes() + set_bytes > cap_bytes and candidates:
         old_qid, old_entry = candidates.pop(0)
-        for old_key in old_entry.get("keys") or []:
+        old_keys = [str(k) for k in (old_entry.get("keys") or []) if str(k or "").strip()]
+        if use_presigned and old_keys:
             try:
-                delete_object(cfg, str(old_key), session=session)
-            except ByocError:
-                pass
+                del_urls = _request_presigned_urls(
+                    "/api/byoc/presign-delete",
+                    old_keys,
+                    cloud_token=cloud_token,
+                    data_dir=data_dir,
+                    session=session,
+                )
+                for old_key in old_keys:
+                    _presigned_delete_object(del_urls[old_key], old_key, session=session)
+            except ByocError as exc:
+                if exc.code == "byoc_read_only_token":
+                    raise
+        else:
+            for old_key in old_keys:
+                try:
+                    assert cfg is not None
+                    delete_object(cfg, old_key, session=session)
+                except ByocError:
+                    pass
         try:
-            _cloud_request("DELETE", f"/api/byoc/matches/{old_qid}", cloud_token=cloud_token, session=session)
+            _cloud_request("DELETE", f"/api/byoc/matches/{old_qid}", cloud_token=cloud_token, session=session, data_dir=data_dir)
         except ByocError:
             pass
         synced_matches.pop(old_qid, None)
         evicted.append(old_qid)
 
-    if evicted:
+    if evicted and not use_presigned and cfg is not None:
         cfg["synced_matches"] = synced_matches
         save_byoc_config(cfg, data_dir=data_dir)
 
@@ -995,9 +1341,22 @@ def sync_match_to_byoc(
 
     # Upload all objects for this match set
     uploaded_keys: list[str] = []
-    for key, src, ctype, cenc, _sz in uploads:
-        put_object(cfg, key, src, ctype, content_encoding=cenc, session=session)
-        uploaded_keys.append(key)
+    if use_presigned:
+        presign_urls = _request_presigned_urls(
+            "/api/byoc/presign-upload",
+            [u[0] for u in uploads],
+            cloud_token=cloud_token,
+            data_dir=data_dir,
+            session=session,
+        )
+        for key, src, ctype, cenc, _sz in uploads:
+            _presigned_put_object(presign_urls[key], key, src, ctype, content_encoding=cenc, session=session)
+            uploaded_keys.append(key)
+    else:
+        assert cfg is not None
+        for key, src, ctype, cenc, _sz in uploads:
+            put_object(cfg, key, src, ctype, content_encoding=cenc, session=session)
+            uploaded_keys.append(key)
 
     cloud_mf = _build_compact_cloud_manifest(local_mf, qid, round_key_map)
     p1_info = cloud_mf.get("p1") or {}
@@ -1040,16 +1399,18 @@ def sync_match_to_byoc(
     )
 
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    synced_matches[qid] = {
-        "synced_at": now_iso,
-        "played_at": played_at,
-        "total_bytes": set_bytes,
-        "round_count": len(round_key_map),
-        "keys": uploaded_keys,
-    }
-    cfg["synced_matches"] = synced_matches
-    cfg["updated_at"] = now_iso
-    save_byoc_config(cfg, data_dir=data_dir)
+    if not use_presigned and cfg is not None:
+        synced_matches[qid] = {
+            "synced_at": now_iso,
+            "played_at": played_at,
+            "total_bytes": set_bytes,
+            "round_count": len(round_key_map),
+            "keys": uploaded_keys,
+        }
+        cfg["synced_matches"] = synced_matches
+        cfg["updated_at"] = now_iso
+        save_byoc_config(cfg, data_dir=data_dir)
+    invalidate_cloud_byoc_cache(data_dir)
     _set_sync_runtime(last_error=None, last_sync_at=now_iso)
 
     return {
@@ -1192,8 +1553,14 @@ def sync_response_to_byoc(
     if not RESP_ID_RE.match(rid):
         raise ValueError(f"Invalid response_id: {resp_id!r}")
     cfg = load_byoc_config(data_dir)
-    if not cfg:
-        return {"ok": False, "skipped": True, "reason": "byoc_not_connected"}
+    use_presigned = cfg is None
+    cloud_token = get_cloud_token(data_dir)
+    if use_presigned:
+        if not cloud_token:
+            return {"ok": False, "skipped": True, "reason": "byoc_not_connected"}
+        cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session)
+        if not cloud_st or not cloud_st.get("connected"):
+            return {"ok": False, "skipped": True, "reason": "byoc_not_connected"}
 
     data_root = data_dir.resolve()
     resp_dir = data_root / "responses" / rid
@@ -1202,22 +1569,46 @@ def sync_response_to_byoc(
         return {"ok": False, "skipped": True, "reason": "clip_not_found"}
 
     clip_key = validate_byoc_key(f"responses/{rid}/clip.mp4")
-    clip_bytes = put_object(cfg, clip_key, clip_path, "video/mp4", session=session)
-
     overlay_key: str | None = None
-    overlay_bytes = 0
+    gz_bytes: bytes | None = None
     ov_path = resp_dir / "overlay.json"
     if ov_path.is_file() and ov_path.stat().st_size > 2:
         overlay_key = validate_byoc_key(f"responses/{rid}/overlay.json.gz")
         gz_bytes = gzip.compress(ov_path.read_bytes(), compresslevel=6)
-        overlay_bytes = put_object(
-            cfg,
-            overlay_key,
-            gz_bytes,
-            "application/json",
-            content_encoding="gzip",
+
+    overlay_bytes = 0
+    if use_presigned:
+        assert cloud_token is not None
+        req_keys = [clip_key] + ([overlay_key] if overlay_key else [])
+        urls = _request_presigned_urls(
+            "/api/byoc/presign-upload",
+            req_keys,
+            cloud_token=cloud_token,
+            data_dir=data_root,
             session=session,
         )
+        clip_bytes = _presigned_put_object(urls[clip_key], clip_key, clip_path, "video/mp4", session=session)
+        if overlay_key and gz_bytes is not None:
+            overlay_bytes = _presigned_put_object(
+                urls[overlay_key],
+                overlay_key,
+                gz_bytes,
+                "application/json",
+                content_encoding="gzip",
+                session=session,
+            )
+    else:
+        assert cfg is not None
+        clip_bytes = put_object(cfg, clip_key, clip_path, "video/mp4", session=session)
+        if overlay_key and gz_bytes is not None:
+            overlay_bytes = put_object(
+                cfg,
+                overlay_key,
+                gz_bytes,
+                "application/json",
+                content_encoding="gzip",
+                session=session,
+            )
 
     patch: dict[str, Any] = {
         "byoc_response_clip_key": clip_key,
@@ -1253,19 +1644,49 @@ def delete_response_from_byoc(
 ) -> dict[str, Any]:
     """Best-effort delete remote BYOC R2 objects for a deleted Labbed Answer (non-fatal)."""
     cfg = load_byoc_config(data_dir)
-    if not cfg:
-        return {"ok": True, "skipped": True, "deleted": []}
-    deleted: list[str] = []
+    valid_keys: list[str] = []
     for k in (clip_key, overlay_key):
         raw = str(k or "").strip()
         if not raw:
             continue
         try:
-            clean = validate_byoc_key(raw)
-            delete_object(cfg, clean, session=session)
-            deleted.append(clean)
+            valid_keys.append(validate_byoc_key(raw))
         except Exception:  # noqa: BLE001
             continue
+    if not valid_keys:
+        return {"ok": True, "skipped": True, "deleted": []}
+    deleted: list[str] = []
+    if cfg:
+        for clean in valid_keys:
+            try:
+                delete_object(cfg, clean, session=session)
+                deleted.append(clean)
+            except Exception:  # noqa: BLE001
+                continue
+        return {"ok": True, "deleted": deleted}
+
+    cloud_token = get_cloud_token(data_dir)
+    if not cloud_token:
+        return {"ok": True, "skipped": True, "deleted": []}
+    cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session)
+    if not cloud_st or not cloud_st.get("connected"):
+        return {"ok": True, "skipped": True, "deleted": []}
+    try:
+        urls = _request_presigned_urls(
+            "/api/byoc/presign-delete",
+            valid_keys,
+            cloud_token=cloud_token,
+            data_dir=data_dir,
+            session=session,
+        )
+        for clean in valid_keys:
+            try:
+                _presigned_delete_object(urls[clean], clean, session=session)
+                deleted.append(clean)
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True, "deleted": deleted}
 
 
@@ -1276,9 +1697,13 @@ def trigger_background_response_byoc_sync(
     session: requests.Session | None = None,
 ) -> bool:
     """Kick off a non-blocking background upload for a single Labbed Answer when BYOC is connected."""
-    cfg = load_byoc_config(data_dir)
-    if not cfg or not get_cloud_token(data_dir):
+    if not get_cloud_token(data_dir):
         return False
+    cfg = load_byoc_config(data_dir)
+    if not cfg:
+        cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session)
+        if not cloud_st or not cloud_st.get("connected"):
+            return False
     rid = str(resp_id or "").strip()
     if not RESP_ID_RE.match(rid):
         return False
@@ -1302,13 +1727,15 @@ def trigger_background_byoc_sync(
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
     """Start a non-blocking background thread syncing one or recent matches + responses + pulling mobile notes."""
-    cfg = load_byoc_config(data_dir)
-    if not cfg:
-        return {"ok": False, "started": False, "reason": "byoc_not_connected"}
-    if only_if_auto and not bool(cfg.get("auto_sync", True)):
-        return {"ok": True, "started": False, "reason": "auto_sync_disabled"}
     if not get_cloud_token(data_dir):
         return {"ok": False, "started": False, "reason": "cloud_not_connected"}
+    cfg = load_byoc_config(data_dir)
+    if not cfg:
+        cloud_st = _fetch_cloud_byoc_status_cached(data_dir, session=session)
+        if not cloud_st or not cloud_st.get("connected"):
+            return {"ok": False, "started": False, "reason": "byoc_not_connected"}
+    elif only_if_auto and not bool(cfg.get("auto_sync", True)):
+        return {"ok": True, "started": False, "reason": "auto_sync_disabled"}
 
     with _SYNC_STATE_LOCK:
         if _SYNC_RUNTIME.get("syncing"):

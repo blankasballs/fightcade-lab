@@ -14,6 +14,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import threading
@@ -241,6 +242,109 @@ def issue_pairing_code(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
     }
 
 
+_SAFE_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_ACCOUNT_SELECTION_FILES: tuple[str, ...] = (
+    "annotations.jsonl",
+    "set_notes.jsonl",
+    "playlists.jsonl",
+    "queue.jsonl",
+    "takeover_responses.jsonl",
+)
+
+
+def clear_cloud_token(data_dir: Path = DEFAULT_DATA_DIR) -> None:
+    """Clear an expired/revoked upstream `cloud_token` without breaking local Companion pairing."""
+    with _PAIRING_LOCK:
+        doc = _load_pairing_store(data_dir)
+        if doc.get("cloud_token"):
+            doc["cloud_token"] = None
+            _save_pairing_store(doc, data_dir)
+
+
+def revoke_cloud_token_best_effort(
+    cloud_token: str | None,
+    *,
+    cloud_base_url: str | None = None,
+    timeout: float = 3.0,
+) -> bool:
+    """Best-effort revoke a Companion Bearer token on Cloud (`POST /api/auth/companion-token/revoke`)."""
+    tok = str(cloud_token or "").strip()
+    if not tok:
+        return False
+    base = str(cloud_base_url or get_cloud_base_url()).rstrip("/")
+    try:
+        resp = requests.post(
+            f"{base}/api/auth/companion-token/revoke",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Content-Type": "application/json",
+                "User-Agent": DEFAULT_UA,
+            },
+            json={},
+            timeout=timeout,
+        )
+        return bool(resp.ok)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _clear_local_byoc_and_sync_state(data_dir: Path) -> None:
+    """Remove local `byoc_r2.json` (NEVER remote R2 objects) and `sync_state.json`, and invalidate BYOC cache."""
+    root = data_dir.resolve()
+    for p in (root / "byoc_r2.json", root / "selections" / "sync_state.json"):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        from fightcade_analysis.byoc_r2 import invalidate_cloud_byoc_cache
+
+        invalidate_cloud_byoc_cache(root)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _isolate_account_selections(
+    data_dir: Path,
+    prev_user_id: str | None,
+    new_user_id: str | None,
+) -> None:
+    """Archive previous account's local study JSONL files and restore new account's backup if present."""
+    sel_dir = data_dir.resolve() / "selections"
+    accounts_root = sel_dir / "accounts"
+    prev_uid = str(prev_user_id or "").strip()
+    new_uid = str(new_user_id or "").strip()
+
+    if prev_uid and _SAFE_ACCOUNT_ID_RE.match(prev_uid):
+        prev_dir = accounts_root / prev_uid
+        for fname in _ACCOUNT_SELECTION_FILES:
+            src = sel_dir / fname
+            if src.is_file():
+                prev_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.replace(str(src), str(prev_dir / fname))
+                except OSError:
+                    pass
+    else:
+        for fname in _ACCOUNT_SELECTION_FILES:
+            try:
+                (sel_dir / fname).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    if new_uid and _SAFE_ACCOUNT_ID_RE.match(new_uid):
+        new_dir = accounts_root / new_uid
+        if new_dir.is_dir():
+            sel_dir.mkdir(parents=True, exist_ok=True)
+            for fname in _ACCOUNT_SELECTION_FILES:
+                backed = new_dir / fname
+                if backed.is_file():
+                    try:
+                        os.replace(str(backed), str(sel_dir / fname))
+                    except OSError:
+                        pass
+
+
 def complete_pairing(
     code: str,
     *,
@@ -260,42 +364,70 @@ def complete_pairing(
         if not is_allowed_companion_origin(clean_origin, host_header):
             raise ValueError(f"Untrusted pairing origin: {clean_origin}")
     now = time.monotonic()
+    prev_cloud_token_to_revoke: str | None = None
+    prev_uid_for_switch: str | None = None
+    new_uid_for_switch: str | None = None
+    account_switched = False
     with _PAIRING_LOCK:
         rec = _PENDING_PAIR_CODES.pop(clean_code, None)
         if rec is None or now > float(rec["expires_at"]):
             raise ValueError("Invalid or expired pairing code")
         doc = _load_pairing_store(data_dir)
         prev_cloud_user_id = str(doc.get("cloud_user_id") or "").strip() or None
-        origins = list(doc.get("paired_origins") or [])
-        if clean_origin:
-            if clean_origin not in origins:
+        prev_cloud_token = str(doc.get("cloud_token") or "").strip() or None
+        clean_uid = str(cloud_user_id).strip()[:128] or None if cloud_user_id is not None else None
+        if prev_cloud_user_id and clean_uid and prev_cloud_user_id != clean_uid:
+            account_switched = True
+            prev_uid_for_switch = prev_cloud_user_id
+            new_uid_for_switch = clean_uid
+            prev_cloud_token_to_revoke = prev_cloud_token
+            # Rotate local token so any other browser tabs bound to the prior account lose access immediately
+            doc["local_token"] = f"fcl_{secrets.token_urlsafe(24)}"
+            doc["paired_origins"] = [clean_origin] if clean_origin else []
+            doc["cloud_token"] = None
+        else:
+            origins = list(doc.get("paired_origins") or [])
+            if clean_origin and clean_origin not in origins:
                 origins.append(clean_origin)
-        doc["paired_origins"] = origins
+            doc["paired_origins"] = origins
         if cloud_token and str(cloud_token).strip():
             doc["cloud_token"] = str(cloud_token).strip()
-        account_switched = False
         if cloud_user_id is not None:
-            clean_uid = str(cloud_user_id).strip()[:128] or None
-            if prev_cloud_user_id and clean_uid and prev_cloud_user_id != clean_uid:
-                account_switched = True
             doc["cloud_user_id"] = clean_uid
         doc["paired_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         _save_pairing_store(doc, data_dir)
-        return {
+        result = {
             "ok": True,
             "install_id": doc["install_id"],
             "token": doc["local_token"],
-            "paired_origins": origins,
+            "paired_origins": list(doc.get("paired_origins") or []),
             "cloud_user_id": doc.get("cloud_user_id"),
             "account_switched": account_switched,
             "paired_at": doc["paired_at"],
         }
 
+    if account_switched:
+        if prev_cloud_token_to_revoke:
+            revoke_cloud_token_best_effort(prev_cloud_token_to_revoke)
+        _clear_local_byoc_and_sync_state(data_dir)
+        _isolate_account_selections(data_dir, prev_uid_for_switch, new_uid_for_switch)
+    else:
+        try:
+            from fightcade_analysis.byoc_r2 import invalidate_cloud_byoc_cache
+
+            invalidate_cloud_byoc_cache(data_dir)
+        except Exception:  # noqa: BLE001
+            pass
+
+    return result
+
 
 def revoke_pairing(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
-    """Rotate the local Companion token and clear paired browser origins."""
+    """Rotate the local Companion token, revoke cloud token best-effort, and clear paired browser origins."""
+    prev_cloud_token: str | None = None
     with _PAIRING_LOCK:
         doc = _load_pairing_store(data_dir)
+        prev_cloud_token = str(doc.get("cloud_token") or "").strip() or None
         doc["local_token"] = f"fcl_{secrets.token_urlsafe(24)}"
         doc["paired_origins"] = []
         doc["cloud_token"] = None
@@ -303,7 +435,12 @@ def revoke_pairing(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
         doc["paired_at"] = None
         _PENDING_PAIR_CODES.clear()
         _save_pairing_store(doc, data_dir)
-        return {"ok": True, "install_id": doc["install_id"], "paired": False}
+        install_id = doc["install_id"]
+
+    if prev_cloud_token:
+        revoke_cloud_token_best_effort(prev_cloud_token)
+    _clear_local_byoc_and_sync_state(data_dir)
+    return {"ok": True, "install_id": install_id, "paired": False}
 
 
 # ---------------------------------------------------------------------------
