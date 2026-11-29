@@ -200,7 +200,8 @@ def test_hosted_home_hero_signed_out_and_signed_in_vs_local_wizard():
     assert "—" not in so and "&mdash;" not in so.lower()
     assert "FIGHTCADE LAB" in so
     assert "3rd Strike replay review, matchup notes, and Replay Takeover." in so
-    assert "/assets/img/header-astro-lab.jpg" in so
+    assert "/assets/img/icon-512.png" in so
+    assert "/assets/img/header-astro-lab.jpg" not in so
     assert 'href="/api/auth/discord/start?next=%2F"' in so
     assert "Sign in with Discord" in so
     assert "Download Windows Companion →" in so
@@ -261,6 +262,22 @@ def test_hosted_home_hero_signed_out_and_signed_in_vs_local_wizard():
     assert 'id="homeFirstUser"' in local_res["localHtml"]
     assert "homeFirstRunProcessLatest()" in local_res["localHtml"]
     assert "Refresh Only" in local_res["localHtml"]
+    assert "/assets/img/icon-512.png" in si_no
+    assert "/assets/img/icon-512.png" in local_res["localHtml"]
+    assert "/assets/img/header-astro-lab.jpg" not in si_no
+    assert "/assets/img/header-astro-lab.jpg" not in local_res["localHtml"]
+
+    # Light-mode hero art backdrop uses cool-slate gradient instead of #0b0f19, while header-astro-lab.jpg stays intact for OG/README
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+    light_idx = css.index('html[data-theme="light"] .hero-welcome-art {')
+    light_block = css[light_idx : css.index("}", light_idx) + 1]
+    assert "#eef2f7" in light_block and "#e2e8f0" in light_block
+    assert "#0b0f19" not in light_block
+    img_idx = css.index(".hero-welcome-art img {")
+    img_block = css[img_idx : css.index("}", img_idx) + 1]
+    assert "object-fit: contain;" in img_block
+    assert (WEB_DIR / "img" / "header-astro-lab.jpg").is_file()
+    assert "header-astro-lab.jpg" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_hosted_keeps_nav_matches_visible_and_renders_guided_funnel():

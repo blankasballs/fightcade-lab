@@ -67,7 +67,7 @@ function renderHomeWorkbench() {
               </div>
             </div>
             <div class="hero-welcome-art">
-              <img src="/assets/img/header-astro-lab.jpg" alt="Fightcade Lab Astro City candy cabinet and lab flask" loading="eager" />
+              <img src="/assets/img/icon-512.png" alt="Fightcade Lab Astro City candy cabinet and lab flask" loading="eager" />
             </div>
           </div>
         </div>
@@ -133,7 +133,7 @@ function renderHomeWorkbench() {
             ${hostedActions}
           </div>
           <div class="hero-welcome-art">
-            <img src="/assets/img/header-astro-lab.jpg" alt="Fightcade Lab Astro City candy cabinet and lab flask" loading="eager" />
+            <img src="/assets/img/icon-512.png" alt="Fightcade Lab Astro City candy cabinet and lab flask" loading="eager" />
           </div>
         </div>
       </div>
@@ -183,7 +183,7 @@ function renderHomeWorkbench() {
             </div>
           </div>
           <div class="hero-welcome-art">
-            <img src="/assets/img/header-astro-lab.jpg" alt="Fightcade Lab Astro City candy cabinet and lab flask" loading="eager" />
+            <img src="/assets/img/icon-512.png" alt="Fightcade Lab Astro City candy cabinet and lab flask" loading="eager" />
           </div>
         </div>
       </div>
