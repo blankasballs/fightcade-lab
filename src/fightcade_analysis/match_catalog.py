@@ -655,7 +655,7 @@ def list_matches(
             "select_mark_rounds": [],
             "first_select_mark": None,
             "has_set_note": bool(set_note_text),
-            "set_note_preview": set_note_text[:100],
+            "set_note_preview": set_note_text.strip(),
             "job": job,
         }
         matches.append(row)
@@ -799,6 +799,7 @@ class ProcessingQueue:
         stream_cooldown_s: float | None = None,
         stream_cooldown_range: tuple[float, float] = DEFAULT_STREAM_COOLDOWN_RANGE,
         max_streams_per_hour: int | None = None,
+        delayed_meta_retry_s: float = 15.0,
         clock_fn: Callable[[], float] = time.monotonic,
         jitter_fn: Callable[[float, float], float] = random.uniform,
     ) -> None:
@@ -819,6 +820,7 @@ class ProcessingQueue:
             except ValueError:
                 max_streams_per_hour = DEFAULT_MAX_BACKFILL_PER_HOUR
         self.max_streams_per_hour = max(0, int(max_streams_per_hour))
+        self.delayed_meta_retry_s = max(0.0, float(delayed_meta_retry_s))
         self._clock_fn = clock_fn
         self._jitter_fn = jitter_fn
 
@@ -830,6 +832,7 @@ class ProcessingQueue:
         self._stream_timestamps: deque[float] = deque()
         self._next_stream_allowed_at: float | None = None
         self._thread: threading.Thread | None = None
+        self._delayed_meta_timers: dict[str, threading.Timer] = {}
 
     def _prune_stream_window_locked(self, now: float) -> None:
         cutoff = now - 3600.0
@@ -880,6 +883,13 @@ class ProcessingQueue:
         self._wake_evt.set()
         with self._lock:
             t = self._thread
+            timers = list(self._delayed_meta_timers.values())
+            self._delayed_meta_timers.clear()
+        for tm in timers:
+            try:
+                tm.cancel()
+            except Exception:  # noqa: BLE001
+                pass
         if t is not None and t.is_alive():
             t.join(timeout=3.0)
 
@@ -1242,6 +1252,8 @@ class ProcessingQueue:
                     self._trigger_byoc_auto_sync(qid)
                 if job.get("source") == "live_watcher" and default_user:
                     self._trigger_catalog_snapshot_push(default_user)
+                    if is_placeholder_name(meta.get("p1_name")) and is_placeholder_name(meta.get("p2_name")):
+                        self._schedule_delayed_metadata_patch(qid, default_user)
                 return
 
             # Step 2: Offline headless per-round silent MP4 render (for already-cached sets or force re-render)
@@ -1286,6 +1298,8 @@ class ProcessingQueue:
                 self._trigger_byoc_auto_sync(qid)
             if job.get("source") == "live_watcher" and default_user:
                 self._trigger_catalog_snapshot_push(default_user)
+                if is_placeholder_name(meta.get("p1_name")) and is_placeholder_name(meta.get("p2_name")):
+                    self._schedule_delayed_metadata_patch(qid, default_user)
         except Exception as exc:  # noqa: BLE001
             self._update(
                 qid,
@@ -1294,6 +1308,62 @@ class ProcessingQueue:
                 message=f"Failed: {exc}",
                 error=str(exc),
             )
+
+    def _schedule_delayed_metadata_patch(
+        self,
+        qid: str,
+        username: str,
+        *,
+        delay_s: float | None = None,
+    ) -> None:
+        """Schedule one quiet delayed Fightcade history retry when a newly finished match isn't indexed yet."""
+        eff_delay = self.delayed_meta_retry_s if delay_s is None else max(0.0, float(delay_s))
+        uname = str(username or "").strip()
+        if eff_delay <= 0.0 or not uname or self._stop_evt.is_set():
+            return
+
+        def _retry_worker() -> None:
+            try:
+                if self._stop_evt.is_set():
+                    return
+                try:
+                    refresh_match_history(
+                        uname,
+                        page_size=5,
+                        max_pages=1,
+                        data_dir=self.data_dir,
+                        cooldown_seconds=10.0,
+                    )
+                except (RefreshCooldownError, FightcadeRateLimitError, Exception):  # noqa: BLE001
+                    pass
+                meta = lookup_replay_metadata(qid, data_dir=self.data_dir)
+                if is_placeholder_name(meta.get("p1_name")) and is_placeholder_name(meta.get("p2_name")):
+                    return
+                mf_path = mobile_manifest_path(qid, data_dir=self.data_dir)
+                if mf_path.is_file():
+                    try:
+                        mf_doc = json.loads(mf_path.read_text(encoding="utf-8"))
+                        if isinstance(mf_doc, dict):
+                            _patch_manifest_player_metadata(mf_path, mf_doc, meta)
+                            with self._lock:
+                                cur_job = self._jobs.get(qid)
+                                if cur_job is not None:
+                                    self._enrich_job_match_fields(cur_job, mf_doc)
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._trigger_byoc_auto_sync(qid)
+                self._trigger_catalog_snapshot_push(uname)
+            finally:
+                with self._lock:
+                    self._delayed_meta_timers.pop(qid, None)
+
+        with self._lock:
+            if qid in self._delayed_meta_timers or self._stop_evt.is_set():
+                return
+            timer = threading.Timer(eff_delay, _retry_worker)
+            timer.daemon = True
+            self._delayed_meta_timers[qid] = timer
+        timer.start()
 
     def _trigger_byoc_auto_sync(self, qid: str) -> None:
         """Non-blocking background R2 sync + cloud note pull when BYOC auto-sync is enabled."""

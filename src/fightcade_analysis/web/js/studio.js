@@ -2855,24 +2855,27 @@ function _syncStudioCardBadge(wrapEl) {
 function _tickStudioCardPreview() {
   _studioCardPreviewRaf = null;
   const wrapEl = _studioActiveCardPreview;
-  if (!wrapEl || !wrapEl.isConnected) {
-    _studioActiveCardPreview = null;
+  if (!wrapEl || !wrapEl.isConnected || _studioActiveCardPreview !== wrapEl) {
+    if (!wrapEl || !wrapEl.isConnected) _studioActiveCardPreview = null;
     return;
   }
   const vid = wrapEl.querySelector("video");
-  if (!vid || vid.paused) return;
-  const s = parseFloat(wrapEl.dataset.startS) || 0;
-  const e = parseFloat(wrapEl.dataset.endS) || (s + 2);
-  if (vid.currentTime >= e || vid.ended) {
-    vid.currentTime = s;
-    if (vid.paused) vid.play().catch(() => {});
+  if (vid && !vid.paused) {
+    const s = parseFloat(wrapEl.dataset.startS) || 0;
+    const e = parseFloat(wrapEl.dataset.endS) || (s + 2);
+    if (vid.currentTime >= e - 0.02 || vid.ended) {
+      try { vid.currentTime = s; } catch (_) {}
+      if (vid.paused) vid.play().catch(() => {});
+    }
+    const fill = wrapEl.querySelector(".studio-card-prog-fill");
+    if (fill) {
+      const pct = Math.max(0, Math.min(100, ((vid.currentTime - s) / Math.max(0.05, e - s)) * 100));
+      fill.style.width = `${pct.toFixed(1)}%`;
+    }
   }
-  const fill = wrapEl.querySelector(".studio-card-prog-fill");
-  if (fill) {
-    const pct = Math.max(0, Math.min(100, ((vid.currentTime - s) / Math.max(0.05, e - s)) * 100));
-    fill.style.width = `${pct.toFixed(1)}%`;
+  if (_studioActiveCardPreview === wrapEl) {
+    _studioCardPreviewRaf = requestAnimationFrame(_tickStudioCardPreview);
   }
-  _studioCardPreviewRaf = requestAnimationFrame(_tickStudioCardPreview);
 }
 
 function _stopStudioCardPreview(wrapEl = null, resetToStart = true) {
@@ -2888,6 +2891,7 @@ function _stopStudioCardPreview(wrapEl = null, resetToStart = true) {
   const vid = target.querySelector("video");
   const s = parseFloat(target.dataset.startS) || 0;
   if (vid) {
+    vid.ontimeupdate = null;
     try { vid.pause(); } catch (_) {}
     if (resetToStart && vid.readyState >= 1) {
       try { vid.currentTime = s; } catch (_) {}
@@ -2922,13 +2926,23 @@ function _startStudioCardPreview(wrapEl, pinned = false) {
   wrapEl.classList.toggle("is-pinned", Boolean(pinned));
   _syncStudioCardBadge(wrapEl);
 
+  vid.ontimeupdate = () => {
+    if (_studioActiveCardPreview === wrapEl && !vid.paused && (vid.currentTime >= e - 0.02 || vid.ended)) {
+      try { vid.currentTime = s; } catch (_) {}
+    }
+  };
+
   const playNow = () => {
+    if (_studioActiveCardPreview !== wrapEl) return;
     if (vid.currentTime < s || vid.currentTime >= e - 0.05) {
       try { vid.currentTime = s; } catch (_) {}
     }
     const playPromise = vid.play();
     if (playPromise && typeof playPromise.catch === "function") {
       playPromise.catch(() => {});
+    }
+    if (!_studioCardPreviewRaf && _studioActiveCardPreview === wrapEl) {
+      _studioCardPreviewRaf = requestAnimationFrame(_tickStudioCardPreview);
     }
   };
   const pendingSrc = vid.dataset && vid.dataset.mediaSrc;
