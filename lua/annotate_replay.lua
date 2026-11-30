@@ -174,7 +174,10 @@ local function trigger_seek_to(target_gf, keep_paused)
   end
 
   local was_paused = state.paused
-  local should_pause = (keep_paused ~= nil) and keep_paused or was_paused
+  local should_pause = was_paused
+  if keep_paused ~= nil then
+    should_pause = (keep_paused == true)
+  end
 
   if target_gf < cur_gf then
     -- Rewind: load nearest snapshot strictly BEFORE target_gf when possible so at least 1 normal

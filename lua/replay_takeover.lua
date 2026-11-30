@@ -195,7 +195,10 @@ local function clamp_loop_delay(val)
 end
 
 local INIT_LOOP_DELAY = (LOOP_DELAY_ENV ~= "") and clamp_loop_delay(LOOP_DELAY_ENV) or 2
-local INIT_START_PAUSED = (START_PAUSED_ENV ~= "") and (START_PAUSED_ENV ~= "0" and string.lower(START_PAUSED_ENV) ~= "false") or true
+local INIT_START_PAUSED = true
+if START_PAUSED_ENV ~= "" then
+  INIT_START_PAUSED = (START_PAUSED_ENV ~= "0" and string.lower(START_PAUSED_ENV) ~= "false")
+end
 
 local SPEED_PRESETS = { 0.25, 0.50, 0.65, 0.75, 0.85, 1.00, 1.25 }
 local SPEED_LABELS  = { "25%", "50%", "65%", "75%", "85%", "100%", "125%" }
@@ -872,8 +875,16 @@ local function build_effective_input(live, out_tbl)
     local suf = BUTTON_BITS[i][2]
     local k1 = "P1" .. suf
     local k2 = "P2" .. suf
-    eff[k1] = (out_tbl[k1] ~= nil) and out_tbl[k1] or (live[k1] == true)
-    eff[k2] = (out_tbl[k2] ~= nil) and out_tbl[k2] or (live[k2] == true)
+    if out_tbl[k1] ~= nil then
+      eff[k1] = (out_tbl[k1] == true)
+    else
+      eff[k1] = (live[k1] == true)
+    end
+    if out_tbl[k2] ~= nil then
+      eff[k2] = (out_tbl[k2] == true)
+    else
+      eff[k2] = (live[k2] == true)
+    end
   end
   return eff
 end
