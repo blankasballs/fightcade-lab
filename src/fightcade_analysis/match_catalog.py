@@ -120,7 +120,7 @@ def detect_default_username(data_dir: Path = DEFAULT_DATA_DIR) -> str:
     if cfg_path.exists():
         try:
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            u = str(cfg.get("username") or "").strip()
+            u = str(cfg.get("fightcade_username") or cfg.get("username") or "").strip()
             if u:
                 return u
         except Exception:  # noqa: BLE001
@@ -142,7 +142,7 @@ def _has_configured_username(data_dir: Path = DEFAULT_DATA_DIR) -> bool:
         return False
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        return bool(str(cfg.get("username") or "").strip())
+        return bool(str(cfg.get("fightcade_username") or cfg.get("username") or "").strip())
     except Exception:  # noqa: BLE001
         return False
 
@@ -159,9 +159,12 @@ def save_default_username(username: str, data_dir: Path = DEFAULT_DATA_DIR) -> N
             doc = json.loads(cfg_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             doc = {}
+    doc["fightcade_username"] = clean
     doc["username"] = clean
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    tmp = cfg_path.with_suffix(f".tmp_{os.getpid()}")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(cfg_path)
 
 
 def _history_cache_path(username: str, data_dir: Path) -> Path:
@@ -697,6 +700,85 @@ def list_matches(
     }
 
 
+def _patch_manifest_player_metadata(
+    mf_path: Path,
+    mf_doc: dict[str, Any],
+    meta: dict[str, Any] | None,
+) -> bool:
+    """Patch freshly fetched Fightcade player names/ranks/scores into a placeholder `manifest.json` on disk.
+
+    Preserves all rounds, matches, characters, HP curves, and markers intact. Writes atomically.
+    """
+    if not isinstance(mf_doc, dict) or not isinstance(meta, dict) or not meta:
+        return False
+
+    p1_meta_name = str(meta.get("p1_name") or "").strip()
+    p2_meta_name = str(meta.get("p2_name") or "").strip()
+    has_real_p1 = bool(p1_meta_name and not is_placeholder_name(p1_meta_name))
+    has_real_p2 = bool(p2_meta_name and not is_placeholder_name(p2_meta_name))
+    if not has_real_p1 and not has_real_p2:
+        return False
+
+    p1_obj = mf_doc.get("p1") if isinstance(mf_doc.get("p1"), dict) else {}
+    p2_obj = mf_doc.get("p2") if isinstance(mf_doc.get("p2"), dict) else {}
+    cur_p1_name = str(p1_obj.get("name") or mf_doc.get("p1_player_name") or "").strip()
+    cur_p2_name = str(p2_obj.get("name") or mf_doc.get("p2_player_name") or "").strip()
+    if not is_placeholder_name(cur_p1_name) and not is_placeholder_name(cur_p2_name):
+        return False
+
+    changed = False
+    if not isinstance(mf_doc.get("p1"), dict):
+        p1_obj = {"side": 1}
+        mf_doc["p1"] = p1_obj
+    if not isinstance(mf_doc.get("p2"), dict):
+        p2_obj = {"side": 2}
+        mf_doc["p2"] = p2_obj
+
+    if has_real_p1 and is_placeholder_name(cur_p1_name):
+        p1_obj["name"] = p1_meta_name
+        if "p1_player_name" in mf_doc:
+            mf_doc["p1_player_name"] = p1_meta_name
+        changed = True
+    if has_real_p2 and is_placeholder_name(cur_p2_name):
+        p2_obj["name"] = p2_meta_name
+        if "p2_player_name" in mf_doc:
+            mf_doc["p2_player_name"] = p2_meta_name
+        changed = True
+
+    if not changed:
+        return False
+
+    if meta.get("p1_rank") is not None:
+        r1 = format_rank_letter(meta.get("p1_rank"))
+        p1_obj["rank_letter"] = r1
+        if "p1_rank_letter" in mf_doc:
+            mf_doc["p1_rank_letter"] = r1
+    if meta.get("p2_rank") is not None:
+        r2 = format_rank_letter(meta.get("p2_rank"))
+        p2_obj["rank_letter"] = r2
+        if "p2_rank_letter" in mf_doc:
+            mf_doc["p2_rank_letter"] = r2
+
+    if meta.get("p1_score") is not None:
+        mf_doc["p1_score"] = meta["p1_score"]
+    if meta.get("p2_score") is not None:
+        mf_doc["p2_score"] = meta["p2_score"]
+    if "ranked" in meta and meta["ranked"] is not None:
+        mf_doc["ranked"] = bool(meta["ranked"])
+    if meta.get("date") is not None:
+        try:
+            date_val = int(meta["date"])
+            if date_val > 0:
+                mf_doc["date"] = date_val
+        except (TypeError, ValueError):
+            pass
+
+    tmp = mf_path.with_suffix(f".tmp_{os.getpid()}")
+    tmp.write_text(json.dumps(mf_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(mf_path)
+    return True
+
+
 class ProcessingQueue:
     """Netplay-safe sequential background queue (concurrency = 1) for replay ingestion + offline rendering.
 
@@ -1103,9 +1185,9 @@ class ProcessingQueue:
                 return
 
             # Ensure Fightcade player handles/ranks are synced for newly finished matches before rendering manifest
+            default_user = detect_default_username(self.data_dir)
             meta = lookup_replay_metadata(qid, data_dir=self.data_dir)
             if is_placeholder_name(meta.get("p1_name")) and is_placeholder_name(meta.get("p2_name")):
-                default_user = detect_default_username(self.data_dir)
                 if default_user:
                     try:
                         refresh_match_history(
@@ -1113,10 +1195,11 @@ class ProcessingQueue:
                             page_size=5,
                             max_pages=1,
                             data_dir=self.data_dir,
-                            cooldown_seconds=DEFAULT_REFRESH_COOLDOWN_S,
+                            cooldown_seconds=10.0,
                         )
                     except (RefreshCooldownError, FightcadeRateLimitError, Exception):  # noqa: BLE001
                         pass
+                    meta = lookup_replay_metadata(qid, data_dir=self.data_dir)
 
             # Check if Pass 1 single-pass capture already produced a complete manifest + all round MP4s!
             mf_path = mobile_manifest_path(qid, data_dir=self.data_dir)
@@ -1142,6 +1225,7 @@ class ProcessingQueue:
                     single_pass_mf = None
 
             if single_pass_mf is not None:
+                _patch_manifest_player_metadata(mf_path, single_pass_mf, meta)
                 if self.max_mobile_sets > 0:
                     prune_old_mobile_replays(self.data_dir, max_sets=self.max_mobile_sets)
                 rcnt = int(single_pass_mf.get("round_count") or len(single_pass_mf.get("rounds") or []))
@@ -1155,6 +1239,8 @@ class ProcessingQueue:
                     error=None,
                 )
                 self._trigger_byoc_auto_sync(qid)
+                if job.get("source") == "live_watcher" and default_user:
+                    self._trigger_catalog_snapshot_push(default_user)
                 return
 
             # Step 2: Offline headless per-round silent MP4 render (for already-cached sets or force re-render)
@@ -1196,6 +1282,8 @@ class ProcessingQueue:
                 error=None,
             )
             self._trigger_byoc_auto_sync(qid)
+            if job.get("source") == "live_watcher" and default_user:
+                self._trigger_catalog_snapshot_push(default_user)
         except Exception as exc:  # noqa: BLE001
             self._update(
                 qid,
@@ -1211,6 +1299,15 @@ class ProcessingQueue:
             from fightcade_analysis.byoc_r2 import trigger_background_byoc_sync
 
             trigger_background_byoc_sync(self.data_dir, quark_id=qid, only_if_auto=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _trigger_catalog_snapshot_push(self, default_user: str) -> None:
+        """Best-effort non-blocking default catalog snapshot push for mobile after a live match finishes."""
+        try:
+            from fightcade_analysis.remote_jobs import trigger_background_catalog_push
+
+            trigger_background_catalog_push(default_user, data_dir=self.data_dir, is_default_user=True)
         except Exception:  # noqa: BLE001
             pass
 

@@ -418,7 +418,7 @@ def get_onboarding_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, Any]:
         "ok": True,
         "completed": bool(cfg.get("onboarding_completed", False)),
         "dismissed": bool(cfg.get("onboarding_dismissed", False)),
-        "username": str(cfg.get("fightcade_username") or ""),
+        "username": str(cfg.get("fightcade_username") or cfg.get("username") or "").strip(),
         "checks": {
             "fightcade_found": bool(env.get("fbneo_found")),
             "rom_found": bool(env.get("rom_found")),
@@ -445,7 +445,9 @@ def update_onboarding_state(updates: dict[str, Any], data_dir: Path = DEFAULT_DA
     if "dismissed" in updates:
         clean["onboarding_dismissed"] = bool(updates["dismissed"])
     if "username" in updates:
-        clean["fightcade_username"] = str(updates["username"] or "").strip()[:64]
+        val = str(updates["username"] or "").strip()[:64]
+        clean["fightcade_username"] = val
+        clean["username"] = val
     if clean:
         save_app_config(clean, data_dir)
     return get_onboarding_status(data_dir)
