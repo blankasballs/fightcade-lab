@@ -20,6 +20,7 @@ Security & Cost Guarantees:
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterable
 from datetime import datetime, timezone
 import gzip
 import hashlib
@@ -1113,6 +1114,8 @@ def _build_compact_cloud_manifest(
     local_mf: dict[str, Any],
     quark_id: str,
     round_key_map: dict[int, tuple[str, str | None]],
+    *,
+    in_progress: bool | None = None,
 ) -> dict[str, Any]:
     """Build a compact manifest (`<= 256 KB`) replacing local URLs with validated R2 keys."""
     compact_rounds: list[dict[str, Any]] = []
@@ -1146,10 +1149,12 @@ def _build_compact_cloud_manifest(
             r_out["overlay_r2_key"] = ov_key
         compact_rounds.append(r_out)
 
+    eff_in_progress = bool(local_mf.get("in_progress", False)) if in_progress is None else bool(in_progress)
     cloud_mf: dict[str, Any] = {
         "version": int(local_mf.get("version") or 3),
         "quark_id": quark_id,
         "perspective": int(local_mf.get("perspective") or 1),
+        "in_progress": eff_in_progress,
         "p1": local_mf.get("p1") or {
             "side": 1,
             "name": str(local_mf.get("p1_player_name") or local_mf.get("self_player_name") or "P1"),
@@ -1169,6 +1174,9 @@ def _build_compact_cloud_manifest(
         "total_duration_s": float(local_mf.get("total_duration_s") or 0.0),
         "rounds": compact_rounds,
     }
+    expected_rounds = int(local_mf.get("expected_rounds") or 0)
+    if expected_rounds > 0:
+        cloud_mf["expected_rounds"] = expected_rounds
 
     # Ensure strictly <= 256 KB serialized JSON (downsample hp_curve if an unusually long FT20 set exceeds it)
     raw_bytes = json.dumps(cloud_mf, separators=(",", ":")).encode("utf-8")
@@ -1198,6 +1206,8 @@ def sync_match_to_byoc(
     *,
     data_dir: Path = DEFAULT_DATA_DIR,
     session: requests.Session | None = None,
+    skip_keys: Iterable[str] | None = None,
+    in_progress: bool | None = None,
 ) -> dict[str, Any]:
     """Upload one rendered match set (MP4s + gzipped overlays) to user's R2 bucket with strict rolling cap."""
     qid = str(quark_id or "").strip()
@@ -1339,26 +1349,30 @@ def sync_match_to_byoc(
             "Raise your rolling cap or remove notes to free space."
         )
 
-    # Upload all objects for this match set
+    # Upload only objects not already uploaded (skip_keys enables zero-redundant incremental per-round uploads)
+    all_keys = [u[0] for u in uploads]
+    skip_set = {str(k) for k in (skip_keys or ())}
+    to_upload = [u for u in uploads if u[0] not in skip_set]
     uploaded_keys: list[str] = []
-    if use_presigned:
-        presign_urls = _request_presigned_urls(
-            "/api/byoc/presign-upload",
-            [u[0] for u in uploads],
-            cloud_token=cloud_token,
-            data_dir=data_dir,
-            session=session,
-        )
-        for key, src, ctype, cenc, _sz in uploads:
-            _presigned_put_object(presign_urls[key], key, src, ctype, content_encoding=cenc, session=session)
-            uploaded_keys.append(key)
-    else:
-        assert cfg is not None
-        for key, src, ctype, cenc, _sz in uploads:
-            put_object(cfg, key, src, ctype, content_encoding=cenc, session=session)
-            uploaded_keys.append(key)
+    if to_upload:
+        if use_presigned:
+            presign_urls = _request_presigned_urls(
+                "/api/byoc/presign-upload",
+                [u[0] for u in to_upload],
+                cloud_token=cloud_token,
+                data_dir=data_dir,
+                session=session,
+            )
+            for key, src, ctype, cenc, _sz in to_upload:
+                _presigned_put_object(presign_urls[key], key, src, ctype, content_encoding=cenc, session=session)
+                uploaded_keys.append(key)
+        else:
+            assert cfg is not None
+            for key, src, ctype, cenc, _sz in to_upload:
+                put_object(cfg, key, src, ctype, content_encoding=cenc, session=session)
+                uploaded_keys.append(key)
 
-    cloud_mf = _build_compact_cloud_manifest(local_mf, qid, round_key_map)
+    cloud_mf = _build_compact_cloud_manifest(local_mf, qid, round_key_map, in_progress=in_progress)
     p1_info = cloud_mf.get("p1") or {}
     p2_info = cloud_mf.get("p2") or {}
     played_at = _epoch_ms_from_qid_or_manifest(qid, local_mf, mf_path)
@@ -1405,7 +1419,7 @@ def sync_match_to_byoc(
             "played_at": played_at,
             "total_bytes": set_bytes,
             "round_count": len(round_key_map),
-            "keys": uploaded_keys,
+            "keys": all_keys,
         }
         cfg["synced_matches"] = synced_matches
         cfg["updated_at"] = now_iso
@@ -1417,8 +1431,10 @@ def sync_match_to_byoc(
         "ok": True,
         "quark_id": qid,
         "uploaded_objects": len(uploaded_keys),
+        "all_keys": all_keys,
         "total_bytes": set_bytes,
         "round_count": len(round_key_map),
+        "in_progress": bool(cloud_mf.get("in_progress", False)),
         "has_overlay_data": has_overlay,
         "evicted": evicted,
     }

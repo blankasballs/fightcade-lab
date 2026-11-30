@@ -12,6 +12,7 @@ on the user's Companion PC — never on the Cloud Worker.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 import time
@@ -80,6 +81,57 @@ def _compact_catalog_entry(m: dict[str, Any]) -> dict[str, Any] | None:
         "local_status": local_status,
         "has_overlay_data": bool(m.get("has_overlay_data", False)),
     }
+
+
+def _count_local_manifest_rounds(quark_id: str, data_dir: Path) -> int:
+    """Safely count rendered round entries with MP4s present in local `manifest.json` (0 on missing/transient read error)."""
+    mf_path = mobile_manifest_path(quark_id, data_dir=data_dir)
+    if not mf_path.is_file():
+        return 0
+    try:
+        doc = json.loads(mf_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return 0
+    if not isinstance(doc, dict):
+        return 0
+    rounds = doc.get("rounds")
+    if not isinstance(rounds, list) or not rounds:
+        return 0
+    rep_dir = mf_path.parent
+    ready = 0
+    for r in rounds:
+        if not isinstance(r, dict):
+            continue
+        rid = int(r.get("round_id") or 0)
+        if rid < 1:
+            continue
+        fname = str(r.get("filename") or f"r{rid:02d}.mp4")
+        if (rep_dir / fname).is_file():
+            ready += 1
+    return ready
+
+
+def _call_sync_match(
+    sync_match_fn: Callable[..., dict[str, Any]],
+    quark_id: str,
+    *,
+    data_dir: Path,
+    session: requests.Session | None,
+    skip_keys: set[str] | None = None,
+    in_progress: bool | None = None,
+) -> dict[str, Any]:
+    """Invoke `sync_match_fn` passing `skip_keys`/`in_progress` when accepted by its signature."""
+    kwargs: dict[str, Any] = {"data_dir": data_dir, "session": session}
+    try:
+        sig = inspect.signature(sync_match_fn)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if "skip_keys" in sig.parameters or has_varkw:
+            kwargs["skip_keys"] = set(skip_keys) if skip_keys else set()
+        if "in_progress" in sig.parameters or has_varkw:
+            kwargs["in_progress"] = in_progress
+    except (TypeError, ValueError):
+        pass
+    return sync_match_fn(quark_id, **kwargs)
 
 
 def _is_match_rendered_locally(quark_id: str, data_dir: Path) -> bool:
@@ -346,6 +398,8 @@ def execute_remote_job(
             persp = 2 if int(job.get("perspective") or 1) == 2 else 1
             target_uname = str(job.get("target_username") or "").strip()
 
+            uploaded_keys: set[str] = set()
+            synced_rounds = 0
             already_rendered = _is_match_rendered_locally(qid, data_root)
             if already_rendered:
                 _patch(
@@ -359,7 +413,7 @@ def execute_remote_job(
                 proc_queue.enqueue(qid, perspective=persp, source="remote")
 
                 start_t = float(clock_fn())
-                last_sent_sig: tuple[int, int, str] | None = None
+                last_sent_sig: tuple[int, int, str, int] | None = None
                 last_heartbeat = start_t
 
                 while True:
@@ -388,30 +442,80 @@ def execute_remote_job(
                             status="running",
                             progress_done=p_done,
                             progress_total=p_total,
-                            message="Rendered on PC: uploading to cloud storage...",
+                            message="Rendered on PC: finalizing cloud storage sync...",
+                            result={"synced_rounds": synced_rounds, "in_progress": True} if synced_rounds > 0 else {},
                         )
                         break
 
-                    sig = (p_done, p_total, msg)
+                    # Progressive per-round eager upload: as soon as Round 1+ finishes locally, upload delta & publish in_progress=True
+                    avail_rounds = _count_local_manifest_rounds(qid, data_root)
+                    if avail_rounds > synced_rounds:
+                        try:
+                            prog_res = _call_sync_match(
+                                sync_match_fn,
+                                qid,
+                                data_dir=data_root,
+                                session=session,
+                                skip_keys=uploaded_keys,
+                                in_progress=True,
+                            )
+                            if isinstance(prog_res, dict):
+                                uploaded_keys.update(str(k) for k in (prog_res.get("all_keys") or []) if k)
+                                synced_rounds = max(synced_rounds, int(prog_res.get("round_count") or avail_rounds))
+                            else:
+                                synced_rounds = max(synced_rounds, avail_rounds)
+                            _patch(
+                                status="running",
+                                progress_done=p_done,
+                                progress_total=p_total,
+                                message=msg,
+                                result={"synced_rounds": synced_rounds, "in_progress": True},
+                            )
+                            last_sent_sig = (p_done, p_total, msg, synced_rounds)
+                            last_heartbeat = now_t
+                        except Exception:  # noqa: BLE001
+                            # Non-fatal mid-stream upload hiccup: keep rendering and retry on next round or final sync
+                            pass
+
+                    sig = (p_done, p_total, msg, synced_rounds)
                     if sig != last_sent_sig or (now_t - last_heartbeat) >= REMOTE_PROGRESS_HEARTBEAT_S:
-                        _patch(
-                            status="running",
-                            progress_done=p_done,
-                            progress_total=p_total,
-                            message=msg,
-                        )
+                        patch_kw: dict[str, Any] = {
+                            "status": "running",
+                            "progress_done": p_done,
+                            "progress_total": p_total,
+                            "message": msg,
+                        }
+                        if synced_rounds > 0:
+                            patch_kw["result"] = {"synced_rounds": synced_rounds, "in_progress": True}
+                        _patch(**patch_kw)
                         last_sent_sig = sig
                         last_heartbeat = now_t
 
                     sleep_fn(poll_interval_s)
 
-            # Upload rendered set synchronously to user's BYOC cloud storage
-            _patch(status="running", message="Uploading match to cloud storage...")
-            sync_res = sync_match_fn(qid, data_dir=data_root, session=session)
+            # Final synchronous BYOC sync (uploads any remaining rounds & flips in_progress=False)
+            _patch(
+                status="running",
+                message="Finalizing cloud storage sync..." if synced_rounds > 0 else "Uploading match to cloud storage...",
+            )
+            sync_res = _call_sync_match(
+                sync_match_fn,
+                qid,
+                data_dir=data_root,
+                session=session,
+                skip_keys=uploaded_keys,
+                in_progress=False,
+            )
+            final_rounds = max(
+                synced_rounds,
+                int(sync_res.get("round_count") or 0) if isinstance(sync_res, dict) else 0,
+            )
             _push_relevant_catalogs(target_uname)
             result_summary = {
                 "quark_id": qid,
                 "synced": True,
+                "synced_rounds": final_rounds,
+                "in_progress": False,
                 "skipped_render": already_rendered,
                 "bytes": int(sync_res.get("bytes") or sync_res.get("total_bytes") or 0) if isinstance(sync_res, dict) else 0,
             }

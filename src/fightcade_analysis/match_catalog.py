@@ -1238,7 +1238,8 @@ class ProcessingQueue:
                     progress_total=rcnt,
                     error=None,
                 )
-                self._trigger_byoc_auto_sync(qid)
+                if job.get("source") != "remote":
+                    self._trigger_byoc_auto_sync(qid)
                 if job.get("source") == "live_watcher" and default_user:
                     self._trigger_catalog_snapshot_push(default_user)
                 return
@@ -1281,7 +1282,8 @@ class ProcessingQueue:
                 progress_total=int(mf.get("round_count", 0)),
                 error=None,
             )
-            self._trigger_byoc_auto_sync(qid)
+            if job.get("source") != "remote":
+                self._trigger_byoc_auto_sync(qid)
             if job.get("source") == "live_watcher" and default_user:
                 self._trigger_catalog_snapshot_push(default_user)
         except Exception as exc:  # noqa: BLE001

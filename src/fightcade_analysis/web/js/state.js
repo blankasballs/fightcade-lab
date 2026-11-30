@@ -1980,6 +1980,10 @@ async function _probeLocalCompanionImpl({ forceHydrate = false } = {}) {
         mergeCapabilities({ ...localCaps, companion_paired: true });
         if (localCaps.owner && !state.username) {
           state.username = localCaps.owner;
+          if (typeof document !== "undefined") {
+            const uInp = document.getElementById("usernameInput");
+            if (uInp && !String(uInp.value || "").trim()) uInp.value = localCaps.owner;
+          }
         }
         state.companionBridge = {
           connected: true,
@@ -2302,8 +2306,8 @@ async function loadAuthState() {
       has_byoc: Boolean(res.has_byoc),
       has_companion: Boolean(res.has_companion || (res.user && res.user.has_companion)),
     };
-    if (state.auth.user && !state.username) {
-      state.username = state.auth.user.fightcade_username || state.auth.user.discord_username || "";
+    if (state.auth.user && state.auth.user.fightcade_username && !state.username) {
+      state.username = state.auth.user.fightcade_username;
     }
   } catch (_) {
     state.auth = { authenticated: false, user: null, quota: null, has_byoc: false, has_companion: false };

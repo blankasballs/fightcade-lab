@@ -39,11 +39,12 @@ function _effectiveDefaultUser() {
     return String(
       state.remoteDefaultUsername ||
       (state.remoteCatalog && state.remoteCatalog.default_username) ||
+      (state.auth && state.auth.user && state.auth.user.fightcade_username) ||
       DEFAULT_USER ||
       ""
     ).trim();
   }
-  return String(DEFAULT_USER || "").trim();
+  return String((state.capabilities && state.capabilities.owner) || DEFAULT_USER || "").trim();
 }
 
 function syncUserControls() {
@@ -318,6 +319,7 @@ function renderHostedByocFunnel(isSignedIn) {
 
 const _ACTIVE_REMOTE_STATUSES = new Set(["queued", "claimed", "running"]);
 const _prevRemoteJobStatuses = new Map();
+const _prevRemoteSyncedRounds = new Map();
 let _remotePollInFlight = false;
 
 function _hasActiveRemoteJobs() {
@@ -331,6 +333,7 @@ function _upsertRemoteJobInState(job) {
   if (idx >= 0) state.remoteJobs[idx] = job;
   else state.remoteJobs.unshift(job);
   _prevRemoteJobStatuses.set(job.id, String(job.status || "queued").toLowerCase());
+  _prevRemoteSyncedRounds.set(job.id, Number((job.result && job.result.synced_rounds) || 0));
 }
 
 function stopRemoteJobPolling() {
@@ -387,11 +390,17 @@ async function pollRemoteJobs() {
     let completedRefresh = null;
     let completedMatch = null;
     let failedJob = null;
+    let round1JustReady = null;
 
     for (const j of jobs) {
       if (!j || !j.id) continue;
       const curSt = String(j.status || "").toLowerCase();
       const prevSt = _prevRemoteJobStatuses.get(j.id);
+      const curSynced = Number((j.result && j.result.synced_rounds) || 0);
+      const prevSynced = _prevRemoteSyncedRounds.has(j.id) ? _prevRemoteSyncedRounds.get(j.id) : 0;
+      if (j.kind === "process_match" && _ACTIVE_REMOTE_STATUSES.has(curSt) && prevSynced === 0 && curSynced >= 1) {
+        round1JustReady = j;
+      }
       if (prevSt && _ACTIVE_REMOTE_STATUSES.has(prevSt) && curSt === "done") {
         if (j.kind === "refresh_history") completedRefresh = j;
         else completedMatch = j;
@@ -399,6 +408,7 @@ async function pollRemoteJobs() {
         failedJob = j;
       }
       _prevRemoteJobStatuses.set(j.id, curSt);
+      _prevRemoteSyncedRounds.set(j.id, curSynced);
     }
 
     if (completedRefresh) {
@@ -412,6 +422,9 @@ async function pollRemoteJobs() {
     } else if (failedJob) {
       const errMsg = failedJob.error_message || "Unknown error";
       toast(`PC processing failed: ${errMsg}`);
+      if (state.activeView === "matches") renderMatchList();
+    } else if (round1JustReady) {
+      toast("Round 1 ready to watch! Tap Open in Studio.", { variant: "emerald" });
       if (state.activeView === "matches") renderMatchList();
     } else if (state.activeView === "matches") {
       renderMatchList();
@@ -558,7 +571,10 @@ async function loadMatches() {
         if (jobsData && Array.isArray(jobsData.jobs)) {
           state.remoteJobs = jobsData.jobs;
           for (const j of jobsData.jobs) {
-            if (j && j.id) _prevRemoteJobStatuses.set(j.id, String(j.status || "").toLowerCase());
+            if (j && j.id) {
+              _prevRemoteJobStatuses.set(j.id, String(j.status || "").toLowerCase());
+              _prevRemoteSyncedRounds.set(j.id, Number((j.result && j.result.synced_rounds) || 0));
+            }
           }
           if (typeof jobsData.companion_online === "boolean") state.remoteCompanionOnline = jobsData.companion_online;
           if ("companion_last_seen" in jobsData) state.remoteCompanionLastSeen = jobsData.companion_last_seen || null;
@@ -1011,7 +1027,13 @@ function renderMatchList() {
 
     let primaryBtn = "";
     if (remoteEnabled) {
-      if (m.byoc_synced || m.status === "ready") {
+      const rjobSyncedRounds = Number((rjob && rjob.result && rjob.result.synced_rounds) || 0);
+      const mobileSyncedRounds = Math.max(Number(m.mobile_round_count || 0), rjobSyncedRounds);
+      const eagerRemoteReady = Boolean(rjobActive && (mobileSyncedRounds > 0 || (m.byoc_synced && m.in_progress)));
+      if (eagerRemoteReady) {
+        const eagerCount = Math.max(1, mobileSyncedRounds);
+        primaryBtn = `<button class="emerald sm" data-tip="Open completed rounds in Replay Studio while the rest stream in background" onclick="openMatchFromMatches(${escJsAttr(m.quark_id)})">Open in Studio (1–${eagerCount}R)</button>`;
+      } else if (m.byoc_synced || m.status === "ready") {
         primaryBtn = `<button class="emerald sm" data-tip="Open this set in Replay Studio" onclick="openMatchFromMatches(${escJsAttr(m.quark_id)})">Open in Studio →</button>`;
       } else if (rjobActive) {
         const busyLbl = rjobStatus === "queued" ? "Queued on PC..." : "Processing on PC...";

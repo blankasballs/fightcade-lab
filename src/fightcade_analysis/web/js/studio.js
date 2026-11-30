@@ -171,6 +171,7 @@ async function pollStudioLiveManifest(qid) {
 
     if (nextMf && (nextCount !== prevCount || Boolean(nextMf.in_progress) !== Boolean(prevMf.in_progress))) {
       state.activeManifest = nextMf;
+      state.manifestFetchedAt = Date.now();
       state.annotations = data.annotations || state.annotations;
       state.selectMarks = data.select_marks || state.selectMarks;
       if (curRid != null) {
