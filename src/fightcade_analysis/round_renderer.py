@@ -192,6 +192,147 @@ def _parse_gf_sidecar(gf_path: Path, default_start: int, default_end: int) -> tu
     return first_gf, last_gf, n_frames, aud_rate, aud_spf, muxed_inline
 
 
+def determine_round_winner(
+    df_r: pd.DataFrame,
+    next_df_r: pd.DataFrame | None = None,
+) -> int:
+    """Determine authoritative round winner (`1` = P1, `2` = P2, `0` = Draw / Double KO).
+
+    Priority order:
+      1. Authoritative CPS-3 RAM `rounds_won` delta (`0x02011383` / `0x02011385`) inside `df_r`
+         or into `next_df_r` when `next_df_r` continues the same match without a counter reset.
+      2. Authoritative CPS-3 RAM KO flags (`p1_ko` / `p2_ko`, capturing `base + 0x9F > 200` / `0xFF`
+         while keeping magic-pixel alive `0` HP distinct from KO).
+      3. Time Over (`p1_ko == 0 and p2_ko == 0`): higher remaining HP percentage (`end_hp / max_hp`).
+      4. Legacy Parquet fallback (when KO flags are absent or zero-filled on an older CSV):
+         compare end HP, and when both equal `0`, check which player was already sitting on
+         magic-pixel `0` HP for `>= 5` frames while the opponent dropped `> 0 -> 0` to end the round.
+    """
+    if df_r is None or df_r.empty:
+        return 0
+
+    # Priority 1: Authoritative RAM rounds_won counter delta
+    if "p1_rounds_won" in df_r.columns and "p2_rounds_won" in df_r.columns:
+        p1_rw = df_r["p1_rounds_won"].dropna()
+        p2_rw = df_r["p2_rounds_won"].dropna()
+        if len(p1_rw) and len(p2_rw):
+            s1, e1 = int(p1_rw.iloc[0]), int(p1_rw.iloc[-1])
+            s2, e2 = int(p2_rw.iloc[0]), int(p2_rw.iloc[-1])
+            d1, d2 = e1 - s1, e2 - s2
+
+            # Cross-round fallback if rounds_won did not yet increment within df_r
+            if (
+                d1 == 0
+                and d2 == 0
+                and next_df_r is not None
+                and not next_df_r.empty
+                and "p1_rounds_won" in next_df_r.columns
+                and "p2_rounds_won" in next_df_r.columns
+            ):
+                np1 = next_df_r["p1_rounds_won"].dropna()
+                np2 = next_df_r["p2_rounds_won"].dropna()
+                if len(np1) and len(np2):
+                    n1, n2 = int(np1.iloc[0]), int(np2.iloc[0])
+                    same_match = True
+                    if "game_frame" in df_r.columns and "game_frame" in next_df_r.columns:
+                        cur_gf = df_r["game_frame"].dropna()
+                        nxt_gf = next_df_r["game_frame"].dropna()
+                        if len(cur_gf) and len(nxt_gf):
+                            gap = int(nxt_gf.iloc[0]) - int(cur_gf.iloc[-1])
+                            if gap < 0 or gap >= 800:
+                                same_match = False
+                    if (
+                        same_match
+                        and "p1_char" in df_r.columns
+                        and "p2_char" in df_r.columns
+                        and "p1_char" in next_df_r.columns
+                        and "p2_char" in next_df_r.columns
+                    ):
+                        c1_cur = df_r["p1_char"].dropna()
+                        c2_cur = df_r["p2_char"].dropna()
+                        c1_nxt = next_df_r["p1_char"].dropna()
+                        c2_nxt = next_df_r["p2_char"].dropna()
+                        if len(c1_cur) and len(c2_cur) and len(c1_nxt) and len(c2_nxt):
+                            if int(c1_cur.iloc[-1]) != int(c1_nxt.iloc[0]) or int(c2_cur.iloc[-1]) != int(c2_nxt.iloc[0]):
+                                same_match = False
+                    # Guard against match-boundary reset back to (0, 0) or counter decrease
+                    if same_match and not (n1 == 0 and n2 == 0) and n1 >= s1 and n2 >= s2:
+                        d1 = n1 - s1
+                        d2 = n2 - s2
+
+            if d1 > d2 and d1 > 0:
+                return 1
+            if d2 > d1 and d2 > 0:
+                return 2
+
+    # Priority 2: Authoritative RAM KO flags (0xFF on KO vs 0 on alive magic pixel)
+    has_ko_cols = "p1_ko" in df_r.columns and "p2_ko" in df_r.columns
+    if has_ko_cols:
+        p1_ko_s = df_r["p1_ko"].dropna().tail(20)
+        p2_ko_s = df_r["p2_ko"].dropna().tail(20)
+        p1_ko = bool((p1_ko_s > 0).any()) if len(p1_ko_s) else False
+        p2_ko = bool((p2_ko_s > 0).any()) if len(p2_ko_s) else False
+        if p2_ko and not p1_ko:
+            return 1
+        if p1_ko and not p2_ko:
+            return 2
+        if p1_ko and p2_ko:
+            return 0
+
+    p1_hp_s = df_r["p1_hp"].dropna() if "p1_hp" in df_r.columns else pd.Series(dtype="int64")
+    p2_hp_s = df_r["p2_hp"].dropna() if "p2_hp" in df_r.columns else pd.Series(dtype="int64")
+    if p1_hp_s.empty or p2_hp_s.empty:
+        return 0
+
+    end_p1_hp = int(p1_hp_s.iloc[-1])
+    end_p2_hp = int(p2_hp_s.iloc[-1])
+    p1_max_hp = max(1, int(p1_hp_s.max()))
+    p2_max_hp = max(1, int(p2_hp_s.max()))
+
+    end_timer: int | None = None
+    if "timer" in df_r.columns:
+        t_s = df_r["timer"].dropna()
+        if len(t_s):
+            end_timer = int(t_s.iloc[-1])
+
+    # Priority 3: Time Over (neither side KO'd -> compare remaining HP percentage via exact cross-multiply)
+    if has_ko_cols and (end_p1_hp > 0 or end_p2_hp > 0 or (end_timer is not None and end_timer == 0)):
+        lhs = end_p1_hp * p2_max_hp
+        rhs = end_p2_hp * p1_max_hp
+        if lhs > rhs:
+            return 1
+        if rhs > lhs:
+            return 2
+        return 0
+
+    # Priority 4: Legacy Parquet fallback (no KO flags, or zero-filled legacy CSV conversion with timer > 0)
+    if end_p1_hp > 0 or end_p2_hp > 0:
+        lhs = end_p1_hp * p2_max_hp
+        rhs = end_p2_hp * p1_max_hp
+        if lhs > rhs:
+            return 1
+        if rhs > lhs:
+            return 2
+        return 0
+
+    # Both end_p1_hp == 0 and end_p2_hp == 0: distinguish magic-pixel survival from Double KO
+    if end_timer is not None and end_timer == 0:
+        return 0
+
+    p1_vals = p1_hp_s.to_numpy(dtype=np.int64, copy=False)
+    p2_vals = p2_hp_s.to_numpy(dtype=np.int64, copy=False)
+    p1_nz = np.flatnonzero(p1_vals > 0)
+    p2_nz = np.flatnonzero(p2_vals > 0)
+    last_pos_p1 = int(p1_nz[-1]) if len(p1_nz) else None
+    last_pos_p2 = int(p2_nz[-1]) if len(p2_nz) else None
+
+    if last_pos_p2 is not None and (last_pos_p1 is None or (last_pos_p2 - last_pos_p1) >= 5):
+        return 1
+    if last_pos_p1 is not None and (last_pos_p2 is None or (last_pos_p1 - last_pos_p2) >= 5):
+        return 2
+    return 0
+
+
 def group_rounds_into_matches(
     rounds: list[dict[str, Any]],
     *,
@@ -1190,16 +1331,21 @@ def render_replay_rounds(
     done_count = 0
     round_entries: dict[int, dict[str, Any]] = {}
     to_render: list[tuple[int, int, Path, pd.DataFrame]] = []
+    next_df_by_rid: dict[int, pd.DataFrame | None] = {
+        work[i][0]: (work[i + 1][3] if i + 1 < len(work) else None)
+        for i in range(len(work))
+    }
 
     for rid, snap_gf, fs_p, df_r in work:
         if not force and rid in existing_rounds:
             entry = dict(existing_rounds[rid])
-            # Refresh objective raw timeline markers & HP curve anchored to the rendered video's start_gf
+            # Refresh objective raw timeline markers, HP curve, and authoritative round outcome
             actual_start = int(entry.get("start_gf", 0))
             tl = extract_round_timeline_markers(
                 df_r,
                 start_gf_override=actual_start if actual_start > 0 else None,
             )
+            entry["winner"] = determine_round_winner(df_r, next_df_by_rid.get(rid))
             entry["markers"] = tl["markers"]
             entry["hp_curve"] = tl["hp_curve"]
             round_entries[rid] = entry
@@ -1220,9 +1366,8 @@ def render_replay_rounds(
     def _enrich_round_result(res: dict[str, Any], df_r: pd.DataFrame) -> dict[str, Any]:
         p1_cid = int(df_r["p1_char"].mode().iloc[0]) if "p1_char" in df_r.columns else 0
         p2_cid = int(df_r["p2_char"].mode().iloc[0]) if "p2_char" in df_r.columns else 0
-        end_p1_hp = int(df_r["p1_hp"].iloc[-1]) if "p1_hp" in df_r.columns else 0
-        end_p2_hp = int(df_r["p2_hp"].iloc[-1]) if "p2_hp" in df_r.columns else 0
-        winner = 1 if end_p1_hp > end_p2_hp else (2 if end_p2_hp > end_p1_hp else 0)
+        rid_cur = int(res.get("round_id", 0))
+        winner = determine_round_winner(df_r, next_df_by_rid.get(rid_cur))
         actual_start = int(res["start_gf"])
         tl = extract_round_timeline_markers(
             df_r,
@@ -1534,11 +1679,16 @@ def publish_progressive_rounds(
             if (df_live is not None and len(df_live) and "round_id" in df_live.columns)
             else pd.DataFrame()
         )
+        next_df_r = (
+            df_live[df_live["round_id"] == (rid + 1)]
+            if (df_live is not None and len(df_live) and "round_id" in df_live.columns)
+            else None
+        )
+        if next_df_r is not None and next_df_r.empty:
+            next_df_r = None
         p1_cid = int(df_r["p1_char"].dropna().mode().iloc[0]) if ("p1_char" in df_r.columns and len(df_r["p1_char"].dropna())) else 0
         p2_cid = int(df_r["p2_char"].dropna().mode().iloc[0]) if ("p2_char" in df_r.columns and len(df_r["p2_char"].dropna())) else 0
-        end_p1_hp = int(df_r["p1_hp"].dropna().iloc[-1]) if ("p1_hp" in df_r.columns and len(df_r["p1_hp"].dropna())) else 0
-        end_p2_hp = int(df_r["p2_hp"].dropna().iloc[-1]) if ("p2_hp" in df_r.columns and len(df_r["p2_hp"].dropna())) else 0
-        winner = 1 if end_p1_hp > end_p2_hp else (2 if end_p2_hp > end_p1_hp else 0)
+        winner = determine_round_winner(df_r, next_df_r)
         tl = (
             extract_round_timeline_markers(df_r, start_gf_override=actual_first_gf if actual_first_gf > 0 else None)
             if len(df_r) >= 2
@@ -1624,6 +1774,10 @@ def finalize_single_pass_mobile_rounds(
     out_h = 224 * s
 
     expected_rids = sorted(int(r) for r in df["round_id"].dropna().unique() if int(r) > 0)
+    next_rid_map = {
+        expected_rids[i]: expected_rids[i + 1]
+        for i in range(len(expected_rids) - 1)
+    }
 
     def _finalize_one_round(rid: int) -> dict[str, Any] | None:
         df_r = df[df["round_id"] == rid]
@@ -1675,9 +1829,9 @@ def finalize_single_pass_mobile_rounds(
 
             p1_cid = int(df_r["p1_char"].mode().iloc[0]) if "p1_char" in df_r.columns else 0
             p2_cid = int(df_r["p2_char"].mode().iloc[0]) if "p2_char" in df_r.columns else 0
-            end_p1_hp = int(df_r["p1_hp"].iloc[-1]) if "p1_hp" in df_r.columns else 0
-            end_p2_hp = int(df_r["p2_hp"].iloc[-1]) if "p2_hp" in df_r.columns else 0
-            winner = 1 if end_p1_hp > end_p2_hp else (2 if end_p2_hp > end_p1_hp else 0)
+            nxt_rid = next_rid_map.get(rid)
+            next_df_r = df[df["round_id"] == nxt_rid] if nxt_rid is not None else None
+            winner = determine_round_winner(df_r, next_df_r)
             tl = extract_round_timeline_markers(
                 df_r,
                 start_gf_override=actual_first_gf if actual_first_gf > 0 else None,

@@ -31,6 +31,7 @@ M.ADDR = {
     combo           = 0x020696C5,
     superfreeze     = 0x02069520,
     score           = 0x020113A2,
+    rounds_won      = 0x02011383, -- byte (increments +1f after KO on match_state 3->6)
   },
 
   p2 = {
@@ -46,6 +47,7 @@ M.ADDR = {
     combo           = 0x0206961D,
     superfreeze     = 0x02069088,
     score           = 0x020113AE,
+    rounds_won      = 0x02011385, -- byte (increments +1f after KO on match_state 3->6)
   },
 }
 
@@ -97,9 +99,10 @@ function M.read_player(paddr, inputs, prefix)
     return nil
   end
 
-  -- In sfiii3nr1, KO sets the unsigned HP byte to 0xFF (255). Clamp >200 to 0.
-  local hp = memory.readbyte(base + M.OFF.hp)
-  if hp > 200 then hp = 0 end
+  -- In sfiii3nr1, base+0x9F is 0 while alive on the magic pixel and 0xFF (255) on KO.
+  local raw_hp = memory.readbyte(base + M.OFF.hp)
+  local ko = (raw_hp > 200) and 1 or 0
+  local hp = (ko == 1) and 0 or raw_hp
 
   return {
     char_id         = memory.readword(base + M.OFF.char_id),
@@ -108,6 +111,8 @@ function M.read_player(paddr, inputs, prefix)
     y               = memory.readwordsigned(base + M.OFF.pos_y),
     facing          = memory.readbytesigned(base + M.OFF.flip_x),
     hp              = hp,
+    ko              = ko,
+    rounds_won      = memory.readbyte(paddr.rounds_won),
     meter_gauge     = memory.readbyte(paddr.gauge),
     meter_max_gauge = memory.readbyte(paddr.max_gauge),
     meter_stock     = memory.readbyte(paddr.meter_stock),

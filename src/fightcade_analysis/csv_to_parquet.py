@@ -62,6 +62,10 @@ SCHEMA_DTYPES: dict[str, str] = {
     "p2_superfreeze": "uint8",
     "p2_proj_count": "uint8",
     "p2_input_mask": "uint16",
+    "p1_ko": "uint8",
+    "p2_ko": "uint8",
+    "p1_rounds_won": "uint8",
+    "p2_rounds_won": "uint8",
 }
 
 
