@@ -18,6 +18,7 @@ import sys
 import threading
 from typing import Any, Callable
 
+from fightcade_analysis.characters import normalize_playable_char_key
 from fightcade_analysis.clip_renderer import (
     DEFAULT_DATA_DIR,
     DEFAULT_FBNEO_EXE,
@@ -30,6 +31,8 @@ from fightcade_analysis.clip_renderer import (
 from fightcade_analysis.companion_bridge import lookup_remote_fightcade_meta
 from fightcade_analysis.env_config import (
     build_fbneo_cmdline,
+    discover_fbneo_training_dir,
+    discover_grouflon_dir,
     ensure_fbneo_config_inheritance,
     validate_stream_target,
 )
@@ -38,6 +41,7 @@ from fightcade_analysis.ota_lua import resolve_lua_script
 
 DEFAULT_REPLAY_TAKEOVER_LUA = REPO_ROOT / "lua" / "replay_takeover.lua"
 DEFAULT_SEEK_LUA = REPO_ROOT / "lua" / "seek_and_takeover.lua"
+DEFAULT_LAUNCH_TRAINING_LUA = REPO_ROOT / "lua" / "launch_training.lua"
 
 _QUARK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 _SELECTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
@@ -349,6 +353,7 @@ class TakeoverManager:
         fbneo_exe: Path = DEFAULT_FBNEO_EXE,
         replay_takeover_lua: Path = DEFAULT_REPLAY_TAKEOVER_LUA,
         seek_lua: Path = DEFAULT_SEEK_LUA,
+        launch_training_lua: Path = DEFAULT_LAUNCH_TRAINING_LUA,
         popen_fn: Callable[..., Any] = subprocess.Popen,
         bake_fn: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
@@ -356,6 +361,7 @@ class TakeoverManager:
         self.fbneo_exe = fbneo_exe
         self.replay_takeover_lua = replay_takeover_lua.resolve()
         self.seek_lua = seek_lua.resolve()
+        self.launch_training_lua = launch_training_lua.resolve()
         self._popen_fn = popen_fn
         self._bake_fn = bake_fn
         self._lock = threading.Lock()
@@ -721,6 +727,175 @@ class TakeoverManager:
             "interactive_desktop": is_interactive,
             "warning": warning,
         }
+
+    def launch_freeform_training(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Launch freeform 3rd Strike (`sfiii3nr1`) training mode with P1/P2 chars & SAs."""
+        req = validate_freeform_training_payload(payload)
+        launch_exe = resolve_takeover_fbneo_exe(self.fbneo_exe)
+        if not launch_exe.exists():
+            raise FileNotFoundError(f"FBNeo executable not found: {launch_exe}")
+
+        try:
+            ensure_fbneo_config_inheritance(launch_exe, data_dir=self.data_dir)
+        except Exception:  # noqa: BLE001
+            pass
+
+        lua_path = (
+            resolve_lua_script("launch_training.lua", game_id=req["game_id"], data_dir=self.data_dir)
+            if self.launch_training_lua == DEFAULT_LAUNCH_TRAINING_LUA.resolve()
+            else self.launch_training_lua
+        )
+        if not lua_path.exists():
+            raise FileNotFoundError(f"Lua script not found: {lua_path}")
+
+        grouflon_dir = discover_grouflon_dir(self.fbneo_exe, data_dir=self.data_dir)
+        if grouflon_dir is None and launch_exe != self.fbneo_exe:
+            grouflon_dir = discover_grouflon_dir(launch_exe, data_dir=self.data_dir)
+        fbneo_tr_dir = discover_fbneo_training_dir(self.fbneo_exe, data_dir=self.data_dir)
+        if fbneo_tr_dir is None and launch_exe != self.fbneo_exe:
+            fbneo_tr_dir = discover_fbneo_training_dir(launch_exe, data_dir=self.data_dir)
+
+        has_grouflon_entry = bool(grouflon_dir and (grouflon_dir / "3rd_training.lua").is_file())
+        has_fbneo_tr_entry = bool(fbneo_tr_dir and (fbneo_tr_dir / "fbneo-training-mode.lua").is_file())
+
+        req_engine = req["engine"]
+        if req_engine == "grouflon" and has_grouflon_entry:
+            eff_engine = "grouflon"
+        elif req_engine == "fbneo_training" and has_fbneo_tr_entry:
+            eff_engine = "fbneo_training"
+        elif req_engine == "standalone":
+            eff_engine = "standalone"
+        elif has_grouflon_entry:
+            eff_engine = "grouflon"
+        elif has_fbneo_tr_entry:
+            eff_engine = "fbneo_training"
+        else:
+            eff_engine = "standalone"
+
+        env = os.environ.copy()
+        env["FC_TRAINING_P1_CHAR"] = req["p1_char"]
+        env["FC_TRAINING_P1_SA"] = str(req["p1_sa"])
+        env["FC_TRAINING_P2_CHAR"] = req["p2_char"]
+        env["FC_TRAINING_P2_SA"] = str(req["p2_sa"])
+        env["FC_TRAINING_ENGINE"] = eff_engine
+        if grouflon_dir is not None:
+            env["FC_GROUFLON_DIR"] = str(grouflon_dir)
+        else:
+            env.pop("FC_GROUFLON_DIR", None)
+        if fbneo_tr_dir is not None:
+            env["FC_FBNEO_TRAINING_DIR"] = str(fbneo_tr_dir)
+        else:
+            env.pop("FC_FBNEO_TRAINING_DIR", None)
+
+        cmd_str = build_fbneo_cmdline(
+            launch_exe,
+            ["-w"],
+            req["game_id"],
+            lua_path,
+            target_is_path=False,
+        )
+
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(launch_exe.parent),
+            "env": env,
+        }
+        if sys.platform == "win32":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 1  # SW_SHOWNORMAL
+            popen_kwargs["startupinfo"] = si
+
+        import time as _time
+
+        launch_ts = _time.time()
+        method = f"training_{eff_engine}"
+        with self._lock:
+            replaced = self._stop_previous_locked()
+            try:
+                proc = self._popen_fn(cmd_str, **popen_kwargs)
+            except Exception as exc:
+                try:
+                    from fightcade_analysis.diagnostics import record_companion_error, send_diagnostic_report
+
+                    record_companion_error("training_launch_error", exc, context={"exe": launch_exe.name, "engine": eff_engine})
+                    send_diagnostic_report(
+                        self.data_dir,
+                        source="companion",
+                        event_kind="training_launch_error",
+                        extra={"error": f"{type(exc).__name__}: {exc}", "exe": launch_exe.name, "engine": eff_engine},
+                        manual=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+            self._active_proc = proc
+        self._spawn_crash_monitor(proc, launch_exe, method, launch_ts)
+
+        desktop_name, is_interactive = get_windows_desktop_name()
+        warning = None
+        if not is_interactive:
+            warning = (
+                f"Server is running on hidden Windows desktop '{desktop_name}', so FBNeo's window will not be visible. "
+                "Stop this server and start .\\scripts\\serve_reports.ps1 from your own PowerShell terminal."
+            )
+
+        return {
+            "ok": True,
+            "pid": int(proc.pid),
+            "engine": eff_engine,
+            "exe": launch_exe.name,
+            "game_id": req["game_id"],
+            "p1_char": req["p1_char"],
+            "p1_sa": req["p1_sa"],
+            "p2_char": req["p2_char"],
+            "p2_sa": req["p2_sa"],
+            "replaced_previous": replaced,
+            "desktop": desktop_name,
+            "interactive_desktop": is_interactive,
+            "warning": warning,
+        }
+
+
+def validate_freeform_training_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate & normalize a JSON freeform training launch payload. Raises ValueError on bad input."""
+    if not isinstance(payload, dict):
+        raise ValueError("Request body must be a JSON object")
+
+    game_id = str(payload.get("game_id") or "sfiii3nr1").strip()
+    if game_id != "sfiii3nr1":
+        raise ValueError("Freeform training mode currently supports sfiii3nr1 only")
+
+    p1_raw = payload.get("p1_char", "akuma")
+    p2_raw = payload.get("p2_char", "chunli")
+    if p1_raw in (None, ""):
+        raise ValueError("p1_char is required")
+    if p2_raw in (None, ""):
+        raise ValueError("p2_char is required")
+    p1_char = normalize_playable_char_key(p1_raw)
+    p2_char = normalize_playable_char_key(p2_raw)
+
+    try:
+        p1_sa = int(payload.get("p1_sa", 1))
+        p2_sa = int(payload.get("p2_sa", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("p1_sa and p2_sa must be integers 1, 2, or 3") from exc
+    if p1_sa not in (1, 2, 3) or p2_sa not in (1, 2, 3):
+        raise ValueError("p1_sa and p2_sa must be 1, 2, or 3")
+
+    eng_raw = str(payload.get("engine") or "auto").strip().lower()
+    if eng_raw == "fbneo":
+        eng_raw = "fbneo_training"
+    if eng_raw not in ("auto", "grouflon", "fbneo_training", "standalone"):
+        raise ValueError("engine must be 'auto', 'grouflon', 'fbneo_training', or 'standalone'")
+
+    return {
+        "game_id": game_id,
+        "p1_char": p1_char,
+        "p1_sa": p1_sa,
+        "p2_char": p2_char,
+        "p2_sa": p2_sa,
+        "engine": eng_raw,
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -151,6 +151,8 @@ function renderNotesTagFilterControl() {
   });
 
   if (wrap) {
+    const prevMenu = typeof wrap.querySelector === "function" ? wrap.querySelector(".notes-tag-filter-menu") : null;
+    const prevScrollTop = prevMenu ? Number(prevMenu.scrollTop || 0) : 0;
     const isOpen = Boolean(state.notesTagFilterOpen);
     const selCount = selected.length;
     const menuHtml = isOpen
@@ -175,6 +177,10 @@ function renderNotesTagFilterControl() {
       <button type="button" class="sm notes-tag-filter-btn${isOpen ? " is-open" : ""}${selCount ? " has-active" : ""}" aria-haspopup="listbox" aria-expanded="${isOpen ? "true" : "false"}" data-tip="Filter notes by one or more tags" onclick="event.stopPropagation(); toggleNotesTagFilterMenu()">Tags${selCount ? ` (${selCount})` : ""} ▾</button>
       ${menuHtml}
     `;
+    const nextMenu = typeof wrap.querySelector === "function" ? wrap.querySelector(".notes-tag-filter-menu") : null;
+    if (nextMenu && prevScrollTop > 0) {
+      nextMenu.scrollTop = prevScrollTop;
+    }
   }
 
   if (activeRow) {

@@ -48,6 +48,7 @@ function renderHomeWorkbench() {
   // ---- SECTION 1: LATEST MATCH HERO & FIRST-RUN WIZARD ----
   let heroHtml = "";
   const localWorkbench = typeof isLocalWorkbenchActive === "function" ? isLocalWorkbenchActive() : !isHostedMode();
+  const canShowTraining = Boolean(localWorkbench && !(typeof isMobileDevice === "function" && isMobileDevice()));
   const linkState = typeof getCompanionLinkState === "function" ? getCompanionLinkState() : (localWorkbench ? "bound_healthy" : "offline_new");
   const releasesHref = esc(safeHref(typeof getCompanionReleasesUrl === "function" ? getCompanionReleasesUrl() : `${GITHUB_REPO_URL}/releases`));
 
@@ -219,10 +220,11 @@ function renderHomeWorkbench() {
             <div class="hero-headline" style="font-size:22px;">Sync your Fightcade match history to get started</div>
             <div class="hero-meta">Pull your recent 3rd Strike sets, review 60fps replays with toggleable overlays, and jump straight into Replay Takeover.</div>
             ${wizardChecks}
-            <div class="row" style="max-width:520px;">
-              <input id="homeFirstUser" class="input" style="flex:1;" value="${esc(state.username || DEFAULT_USER)}" placeholder="Fightcade username" />
+            <div class="row" style="max-width:560px; flex-wrap:wrap; gap:8px;">
+              <input id="homeFirstUser" class="input" style="flex:1; min-width:170px;" value="${esc(state.username || DEFAULT_USER)}" placeholder="Fightcade username" />
               <button class="primary" onclick="homeFirstRunProcessLatest()">▶ Process My Latest Match</button>
               <button class="sm" onclick="homeFirstRunRefresh()">Refresh Only</button>
+              ${canShowTraining ? `<button id="btnHomeTrainingMode" type="button" class="sm" onclick="openFreeformTrainingModal()">Training Mode</button>` : ""}
             </div>
           </div>
           <div class="hero-welcome-art">
@@ -305,6 +307,7 @@ function renderHomeWorkbench() {
             <div class="hero-meta">${esc(metaParts.join("  ·  "))}</div>
             <div class="hero-actions">
               ${primaryCta}
+              ${canShowTraining ? `<button id="btnHomeTrainingMode" type="button" class="cta-sec" onclick="openFreeformTrainingModal()">Training Mode</button>` : ""}
               ${aiCta}
             </div>
           </div>
@@ -673,5 +676,233 @@ async function deleteFocusGoalById(goalId, reopenModal = false) {
     if (reopenModal) openGraduatedModal();
   } catch (err) {
     toast(err.message);
+  }
+}
+
+// ---------- FREEFORM TRAINING MODE LAUNCHER ----------
+const FREEFORM_TRAINING_PREFS_KEY = "fc_freeform_training_prefs";
+
+const PLAYABLE_3S_ROSTER = [
+  { id: 14, key: "akuma", name: "Akuma", sa_names: ["SA1: Messatsu-Gou Hadou", "SA2: Messatsu-Gou Shoryu", "SA3: Messatsu-Gou Rasen"] },
+  { id: 1, key: "alex", name: "Alex", sa_names: ["SA1: Hyper Bomb", "SA2: Boomerang Raid", "SA3: Stun Gun Headbutt"] },
+  { id: 16, key: "chunli", name: "Chun-Li", sa_names: ["SA1: Kikosho", "SA2: Houyoku-Sen", "SA3: Tensei Ranka"] },
+  { id: 4, key: "dudley", name: "Dudley", sa_names: ["SA1: Rocket Upper", "SA2: Rolling Thunder", "SA3: Corkscrew Blow"] },
+  { id: 8, key: "elena", name: "Elena", sa_names: ["SA1: Spinning Beat", "SA2: Brave Dance", "SA3: Healing"] },
+  { id: 6, key: "hugo", name: "Hugo", sa_names: ["SA1: Gigas Breaker", "SA2: Megaton Press", "SA3: Hammer Frenzy"] },
+  { id: 7, key: "ibuki", name: "Ibuki", sa_names: ["SA1: Kasumi Suzaku", "SA2: Yoroi Doushi", "SA3: Yami Shigure"] },
+  { id: 11, key: "ken", name: "Ken", sa_names: ["SA1: Shoryureppa", "SA2: Shinryuken", "SA3: Shippu Jinraikyaku"] },
+  { id: 17, key: "makoto", name: "Makoto", sa_names: ["SA1: Seichusen Godanzuki", "SA2: Abare Tosanami", "SA3: Tanden Renki"] },
+  { id: 5, key: "necro", name: "Necro", sa_names: ["SA1: Magnetic Storm", "SA2: Slam Dance", "SA3: Electric Snake"] },
+  { id: 9, key: "oro", name: "Oro", sa_names: ["SA1: Kishin Riki", "SA2: Yagyou Dama", "SA3: Tengu Stone"] },
+  { id: 18, key: "q", name: "Q", sa_names: ["SA1: Critical Combo Attack", "SA2: Deadly Double Combination", "SA3: Total Destruction"] },
+  { id: 20, key: "remy", name: "Remy", sa_names: ["SA1: Supersonic", "SA2: Vierge a la Chaise", "SA3: Blue Nocturne"] },
+  { id: 2, key: "ryu", name: "Ryu", sa_names: ["SA1: Shinku Hadoken", "SA2: Shin Shoryuken", "SA3: Denjin Hadoken"] },
+  { id: 12, key: "sean", name: "Sean", sa_names: ["SA1: Hadou Burst", "SA2: Shoryu Cannon", "SA3: Hyper Tornado"] },
+  { id: 19, key: "twelve", name: "Twelve", sa_names: ["SA1: X.N.D.L.", "SA2: X.F.L.A.T.", "SA3: X.C.O.P.Y."] },
+  { id: 13, key: "urien", name: "Urien", sa_names: ["SA1: Tyrant Slaughter", "SA2: Temporal Thunder", "SA3: Aegis Reflector"] },
+  { id: 10, key: "yang", name: "Yang", sa_names: ["SA1: Raishin Mahhaken", "SA2: Tenshin Senkyutai", "SA3: Sei'ei Enbu"] },
+  { id: 3, key: "yun", name: "Yun", sa_names: ["SA1: You Hou", "SA2: Sourai Rengeki", "SA3: Genei Jin"] },
+];
+
+const _PLAYABLE_3S_BY_KEY = Object.fromEntries(PLAYABLE_3S_ROSTER.map(c => [c.key, c]));
+
+function _normalizeTrainingCharKey(raw) {
+  const slug = String(raw || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!slug) return "";
+  if (_PLAYABLE_3S_BY_KEY[slug]) return slug;
+  if (slug === "gouki" || slug === "shinakuma") return "akuma";
+  if (slug === "chun") return "chunli";
+  return "";
+}
+
+function _clampTrainingSa(raw, fallback = 1) {
+  const n = Number(raw);
+  if (n === 1 || n === 2 || n === 3) return n;
+  return fallback;
+}
+
+function _getDefaultFreeformTrainingPrefs() {
+  const counts = {};
+  const d = state.homeData || {};
+  const candidates = [];
+  if (d.latest_match) candidates.push(d.latest_match);
+  if (Array.isArray(d.recent_matches)) candidates.push(...d.recent_matches);
+  for (const m of candidates) {
+    const k = _normalizeTrainingCharKey(m && m.self_char);
+    if (k) counts[k] = (counts[k] || 0) + 1;
+  }
+  let topChar = "";
+  let topCount = 0;
+  for (const [k, cnt] of Object.entries(counts)) {
+    if (cnt > topCount) {
+      topChar = k;
+      topCount = cnt;
+    }
+  }
+  const p1Char = topChar || "akuma";
+  const p2Char = p1Char === "chunli" ? "ken" : "chunli";
+  const p2Sa = p2Char === "chunli" ? 2 : 3;
+  return { p1_char: p1Char, p1_sa: 1, p2_char: p2Char, p2_sa: p2Sa };
+}
+
+function _loadFreeformTrainingPrefs() {
+  const defaults = _getDefaultFreeformTrainingPrefs();
+  try {
+    const raw = localStorage.getItem(FREEFORM_TRAINING_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return defaults;
+    return {
+      p1_char: _normalizeTrainingCharKey(parsed.p1_char) || defaults.p1_char,
+      p1_sa: _clampTrainingSa(parsed.p1_sa, defaults.p1_sa),
+      p2_char: _normalizeTrainingCharKey(parsed.p2_char) || defaults.p2_char,
+      p2_sa: _clampTrainingSa(parsed.p2_sa, defaults.p2_sa),
+    };
+  } catch (_) {
+    return defaults;
+  }
+}
+
+function _saveFreeformTrainingPrefs(prefs) {
+  try {
+    localStorage.setItem(FREEFORM_TRAINING_PREFS_KEY, JSON.stringify({
+      p1_char: _normalizeTrainingCharKey(prefs.p1_char) || "akuma",
+      p1_sa: _clampTrainingSa(prefs.p1_sa, 1),
+      p2_char: _normalizeTrainingCharKey(prefs.p2_char) || "chunli",
+      p2_sa: _clampTrainingSa(prefs.p2_sa, 2),
+    }));
+  } catch (_) {}
+}
+
+function _populateTrainingCharSelect(selEl, selectedKey) {
+  if (!selEl) return;
+  selEl.innerHTML = PLAYABLE_3S_ROSTER.map(c =>
+    `<option value="${esc(c.key)}"${c.key === selectedKey ? " selected" : ""}>${esc(c.name)}</option>`
+  ).join("");
+  selEl.value = selectedKey;
+}
+
+function _populateTrainingSaSelect(selEl, charKey, selectedSa) {
+  if (!selEl) return;
+  const entry = _PLAYABLE_3S_BY_KEY[charKey] || PLAYABLE_3S_ROSTER[0];
+  const saNum = _clampTrainingSa(selectedSa, 1);
+  selEl.innerHTML = entry.sa_names.map((label, idx) => {
+    const n = idx + 1;
+    return `<option value="${n}"${n === saNum ? " selected" : ""}>${esc(label)}</option>`;
+  }).join("");
+  selEl.value = String(saNum);
+}
+
+function openFreeformTrainingModal() {
+  const modal = document.getElementById("trainingModal");
+  if (!modal) return;
+  const prefs = _loadFreeformTrainingPrefs();
+  const p1CharEl = document.getElementById("trainingP1Char");
+  const p1SaEl = document.getElementById("trainingP1Sa");
+  const p2CharEl = document.getElementById("trainingP2Char");
+  const p2SaEl = document.getElementById("trainingP2Sa");
+  const errEl = document.getElementById("trainingModalError");
+  const launchBtn = document.getElementById("btnLaunchFreeformTraining");
+
+  _populateTrainingCharSelect(p1CharEl, prefs.p1_char);
+  _populateTrainingSaSelect(p1SaEl, prefs.p1_char, prefs.p1_sa);
+  _populateTrainingCharSelect(p2CharEl, prefs.p2_char);
+  _populateTrainingSaSelect(p2SaEl, prefs.p2_char, prefs.p2_sa);
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  if (launchBtn) {
+    launchBtn.disabled = false;
+    launchBtn.textContent = "▶ Launch Training";
+  }
+
+  modal.classList.remove("hidden");
+  if (typeof pushModalHistory === "function") pushModalHistory("training");
+}
+
+function closeFreeformTrainingModal({ fromPopstate = false, consumeSentinel = false } = {}) {
+  const modal = document.getElementById("trainingModal");
+  const wasOpen = Boolean(modal && !modal.classList.contains("hidden"));
+  if (modal) modal.classList.add("hidden");
+  if (!fromPopstate && wasOpen && !consumeSentinel && typeof popModalHistory === "function") {
+    popModalHistory("training");
+  }
+}
+
+function onFreeformCharChange(side) {
+  const isP1 = side === "p1";
+  const charEl = document.getElementById(isP1 ? "trainingP1Char" : "trainingP2Char");
+  const saEl = document.getElementById(isP1 ? "trainingP1Sa" : "trainingP2Sa");
+  if (!charEl || !saEl) return;
+  const charKey = _normalizeTrainingCharKey(charEl.value) || "akuma";
+  const curSa = _clampTrainingSa(saEl.value, 1);
+  _populateTrainingSaSelect(saEl, charKey, curSa);
+}
+
+function swapFreeformTrainingSides() {
+  const p1CharEl = document.getElementById("trainingP1Char");
+  const p1SaEl = document.getElementById("trainingP1Sa");
+  const p2CharEl = document.getElementById("trainingP2Char");
+  const p2SaEl = document.getElementById("trainingP2Sa");
+  if (!p1CharEl || !p1SaEl || !p2CharEl || !p2SaEl) return;
+
+  const oldP1Char = _normalizeTrainingCharKey(p1CharEl.value) || "akuma";
+  const oldP1Sa = _clampTrainingSa(p1SaEl.value, 1);
+  const oldP2Char = _normalizeTrainingCharKey(p2CharEl.value) || "chunli";
+  const oldP2Sa = _clampTrainingSa(p2SaEl.value, 1);
+
+  p1CharEl.value = oldP2Char;
+  _populateTrainingSaSelect(p1SaEl, oldP2Char, oldP2Sa);
+  p2CharEl.value = oldP1Char;
+  _populateTrainingSaSelect(p2SaEl, oldP1Char, oldP1Sa);
+}
+
+async function launchFreeformTraining() {
+  const p1CharEl = document.getElementById("trainingP1Char");
+  const p1SaEl = document.getElementById("trainingP1Sa");
+  const p2CharEl = document.getElementById("trainingP2Char");
+  const p2SaEl = document.getElementById("trainingP2Sa");
+  const errEl = document.getElementById("trainingModalError");
+  const launchBtn = document.getElementById("btnLaunchFreeformTraining");
+
+  const p1_char = _normalizeTrainingCharKey(p1CharEl && p1CharEl.value) || "akuma";
+  const p1_sa = _clampTrainingSa(p1SaEl && p1SaEl.value, 1);
+  const p2_char = _normalizeTrainingCharKey(p2CharEl && p2CharEl.value) || "chunli";
+  const p2_sa = _clampTrainingSa(p2SaEl && p2SaEl.value, 1);
+
+  _saveFreeformTrainingPrefs({ p1_char, p1_sa, p2_char, p2_sa });
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  if (launchBtn) {
+    launchBtn.disabled = true;
+    launchBtn.textContent = "Launching...";
+  }
+  try {
+    const res = await api("/api/training/launch", {
+      method: "POST",
+      body: JSON.stringify({ game_id: "sfiii3nr1", p1_char, p1_sa, p2_char, p2_sa }),
+    });
+    const p1Name = (_PLAYABLE_3S_BY_KEY[p1_char] && _PLAYABLE_3S_BY_KEY[p1_char].name) || p1_char;
+    const p2Name = (_PLAYABLE_3S_BY_KEY[p2_char] && _PLAYABLE_3S_BY_KEY[p2_char].name) || p2_char;
+    toast(`Launched Training: ${p1Name} (SA${p1_sa}) vs ${p2Name} (SA${p2_sa})`);
+    if (res && res.interactive_desktop === false && res.warning) {
+      toast(res.warning, 7500);
+    }
+    closeFreeformTrainingModal();
+  } catch (err) {
+    const msg = (err && err.message) || "Failed to launch training mode";
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove("hidden");
+    }
+    toast(msg);
+  } finally {
+    if (launchBtn) {
+      launchBtn.disabled = false;
+      launchBtn.textContent = "▶ Launch Training";
+    }
   }
 }

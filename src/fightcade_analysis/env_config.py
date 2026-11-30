@@ -390,6 +390,38 @@ def discover_grouflon_dir(
     return None
 
 
+def discover_fbneo_training_dir(
+    fbneo_exe: Path | None = None,
+    *,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> Path | None:
+    """Locate Fightcade's bundled `fbneo-training-mode` directory (`fbneo-training-mode.lua`)."""
+    candidates: list[Path] = []
+    env_dir = (os.environ.get("FC_FBNEO_TRAINING_DIR") or "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+
+    search_parents: list[Path] = []
+    if fbneo_exe is not None:
+        search_parents.append(fbneo_exe.parent)
+    fb_dir = discover_fbneo_dir(data_dir=data_dir)
+    if fb_dir is not None and fb_dir not in search_parents:
+        search_parents.append(fb_dir)
+
+    for parent in search_parents:
+        candidates.append(parent / "fbneo-training-mode")
+
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if (cand / "fbneo-training-mode.lua").is_file():
+            return cand.resolve()
+    return None
+
+
 # ---------------------------------------------------------------------------
 # `config/fcadefbneo.ini` ROM Path Parsing & Config/Controller Inheritance
 # ---------------------------------------------------------------------------

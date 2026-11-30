@@ -232,6 +232,7 @@ _CROSS_ORIGIN_POST_EXACT = frozenset(
         "/api/queue/status",
         "/api/queue/scan",
         "/api/takeover",
+        "/api/training/launch",
         "/api/share/prepare",
         "/api/share/publish",
         "/api/share/rotate",
@@ -439,6 +440,7 @@ def compute_capabilities(
         "companion_version": COMPANION_VERSION,
         "owner": detect_default_username(data_root),
         "can_takeover": can_takeover,
+        "can_training": can_takeover,
         "interactive_desktop": bool(is_interactive),
         "can_render": can_render,
         "can_generate_overlays": bool(can_render),
@@ -521,6 +523,7 @@ def make_handler(
     *,
     auto_refresh_index: bool = True,
     takeover_launcher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    training_launcher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     takeover_manager: TakeoverManager | None = None,
     match_watcher: LiveMatchWatcher | None = None,
     response_watcher: TakeoverExportWatcher | None = None,
@@ -546,6 +549,7 @@ def make_handler(
         base_allowed_hosts.add(bind_norm)
     manager = takeover_manager or TakeoverManager(data_dir=data_root, bake_fn=bake_drill_fn)
     launcher = takeover_launcher or manager.launch
+    tr_launcher = training_launcher or manager.launch_freeform_training
     watcher = match_watcher or LiveMatchWatcher(data_dir=data_root)
     proc_queue = processing_queue or ProcessingQueue(
         data_dir=data_root,
@@ -1398,6 +1402,7 @@ def make_handler(
             m_pl_drills = _PLAYLIST_DRILLS_API_RE.match(req_path)
             allowed_post = {
                 "/api/takeover",
+                "/api/training/launch",
                 "/api/queue/scan",
                 "/api/queue/status",
                 "/api/matches/refresh",
@@ -2099,6 +2104,21 @@ def make_handler(
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Queue item '{item_id}' not found"})
                     return
                 self._send_json(HTTPStatus.OK, {"ok": True, "item": updated})
+                return
+
+            if req_path == "/api/training/launch":
+                try:
+                    result = tr_launcher(payload)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                except FileNotFoundError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"Failed to launch training mode: {exc}"})
+                    return
+                self._send_json(HTTPStatus.OK, result)
                 return
 
             # POST /api/takeover

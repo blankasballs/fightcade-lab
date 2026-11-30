@@ -33,6 +33,7 @@ function closeModalByName(modalKey, opts = {}) {
   if (modalKey === "companion" && typeof closeCompanionModal === "function") return closeCompanionModal(opts);
   if (modalKey === "report" && typeof closeReportModal === "function") return closeReportModal(opts);
   if (modalKey === "bug_report" && typeof closeBugReportModal === "function") return closeBugReportModal(opts);
+  if (modalKey === "training" && typeof closeFreeformTrainingModal === "function") return closeFreeformTrainingModal(opts);
   if (modalKey === "terms" && typeof closeTermsModal === "function") return closeTermsModal(opts);
   if (modalKey === "graduated" && typeof closeGraduatedModal === "function") return closeGraduatedModal(opts);
 }
@@ -710,6 +711,7 @@ document.addEventListener("keydown", e => {
     if (!document.getElementById("companionModal")?.classList.contains("hidden")) { closeCompanionModal(); return; }
     if (!document.getElementById("reportModal")?.classList.contains("hidden")) { closeReportModal(); return; }
     if (!document.getElementById("bugReportModal")?.classList.contains("hidden")) { closeBugReportModal(); return; }
+    if (typeof closeFreeformTrainingModal === "function" && !document.getElementById("trainingModal")?.classList.contains("hidden")) { closeFreeformTrainingModal(); return; }
     if (!document.getElementById("termsModal")?.classList.contains("hidden")) { closeTermsModal(); return; }
     if (!document.getElementById("shareBundleModal")?.classList.contains("hidden")) { closeShareBundleModal(); return; }
     if (!document.getElementById("byocModal")?.classList.contains("hidden")) { closeByocModal(); return; }

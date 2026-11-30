@@ -308,6 +308,7 @@ const _WORKBENCH_API_PREFIXES = [
   "/api/focus-goals",
   "/api/queue",
   "/api/takeover",
+  "/api/training/",
   "/api/share/",
   "/api/byoc/",
   "/api/cloud/sync",
@@ -1019,7 +1020,13 @@ function refreshTagPickerDom(pickerId, opts = {}) {
   if (!p || typeof document === "undefined") return;
   const wrap = document.getElementById(`tpWrap_${id}`);
   if (!wrap) return;
+  const prevList = document.getElementById(`tpList_${id}`);
+  const prevScrollTop = prevList ? Number(prevList.scrollTop || 0) : 0;
   wrap.innerHTML = _renderTagPickerInnerHtml(p);
+  const nextList = document.getElementById(`tpList_${id}`);
+  if (nextList && prevScrollTop > 0) {
+    nextList.scrollTop = prevScrollTop;
+  }
   if (opts.focusInput && p.open) {
     const inp = document.getElementById(`tpInput_${id}`);
     if (inp) {
@@ -1058,7 +1065,8 @@ function toggleTagPickerMenu(pickerId) {
   if (typeof closeNotesTagFilterMenu === "function") closeNotesTagFilterMenu();
   p.open = nextOpen;
   if (!nextOpen) p.query = "";
-  refreshTagPickerDom(p.id, { focusInput: nextOpen });
+  const isMob = typeof isMobileDevice === "function" && isMobileDevice();
+  refreshTagPickerDom(p.id, { focusInput: nextOpen && !isMob });
 }
 
 function toggleTagPickerTag(pickerId, tag) {
@@ -1073,7 +1081,7 @@ function toggleTagPickerTag(pickerId, tag) {
     p.tags = normalizeTagList([...p.tags, clean]);
   }
   if (typeof p.onChange === "function") p.onChange([...p.tags]);
-  refreshTagPickerDom(p.id, { focusInput: p.open });
+  refreshTagPickerDom(p.id, { focusInput: false });
 }
 
 function removeTagPickerTag(pickerId, tag) {
@@ -1081,7 +1089,7 @@ function removeTagPickerTag(pickerId, tag) {
   const key = String(tag || "").trim().toLowerCase();
   p.tags = p.tags.filter(t => t.toLowerCase() !== key);
   if (typeof p.onChange === "function") p.onChange([...p.tags]);
-  refreshTagPickerDom(p.id, { focusInput: p.open });
+  refreshTagPickerDom(p.id, { focusInput: false });
 }
 
 function addTagPickerCustom(pickerId, explicitVal = null) {
@@ -1279,7 +1287,13 @@ function refreshColPickerDom(pickerId) {
   if (!p || typeof document === "undefined") return;
   const wrap = document.getElementById(`cpWrap_${id}`);
   if (!wrap) return;
+  const prevList = typeof wrap.querySelector === "function" ? wrap.querySelector(".col-picker-list") : null;
+  const prevScrollTop = prevList ? Number(prevList.scrollTop || 0) : 0;
   wrap.innerHTML = _renderColPickerInnerHtml(p);
+  const nextList = typeof wrap.querySelector === "function" ? wrap.querySelector(".col-picker-list") : null;
+  if (nextList && prevScrollTop > 0) {
+    nextList.scrollTop = prevScrollTop;
+  }
 }
 
 function hasOpenCollectionPicker() {

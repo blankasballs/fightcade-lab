@@ -41,6 +41,7 @@ COMPANION_LUA_FILES: tuple[str, ...] = (
     "seek_and_takeover.lua",
     "grouflon_overlay.lua",
     "grouflon_training_bridge.lua",
+    "launch_training.lua",
 )
 
 
