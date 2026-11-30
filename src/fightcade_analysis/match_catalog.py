@@ -795,7 +795,7 @@ class ProcessingQueue:
         is_live_match_fn: Callable[[], bool] | None = None,
         scan_fn: Callable[..., dict[str, Any]] = scan_replay_for_select_marks,
         render_fn: Callable[..., dict[str, Any]] = render_replay_rounds,
-        max_mobile_sets: int = 30,
+        max_mobile_sets: int = 0,
         stream_cooldown_s: float | None = None,
         stream_cooldown_range: tuple[float, float] = DEFAULT_STREAM_COOLDOWN_RANGE,
         max_streams_per_hour: int | None = None,
@@ -1236,8 +1236,12 @@ class ProcessingQueue:
 
             if single_pass_mf is not None:
                 _patch_manifest_player_metadata(mf_path, single_pass_mf, meta)
-                if self.max_mobile_sets > 0:
-                    prune_old_mobile_replays(self.data_dir, max_sets=self.max_mobile_sets)
+                if self.max_mobile_sets >= 0:
+                    prune_old_mobile_replays(
+                        self.data_dir,
+                        max_sets=self.max_mobile_sets,
+                        exclude_quark_ids={qid},
+                    )
                 rcnt = int(single_pass_mf.get("round_count") or len(single_pass_mf.get("rounds") or []))
                 self._update(
                     qid,
@@ -1282,8 +1286,12 @@ class ProcessingQueue:
                 progress_cb=_on_progress,
                 should_pause_fn=lambda: (not self._stop_evt.is_set()) and bool(self._is_live_match_fn()),
             )
-            if self.max_mobile_sets > 0:
-                prune_old_mobile_replays(self.data_dir, max_sets=self.max_mobile_sets)
+            if self.max_mobile_sets >= 0:
+                prune_old_mobile_replays(
+                    self.data_dir,
+                    max_sets=self.max_mobile_sets,
+                    exclude_quark_ids={qid},
+                )
 
             self._update(
                 qid,

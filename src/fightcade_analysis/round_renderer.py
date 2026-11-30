@@ -2244,13 +2244,15 @@ def get_mobile_replays_disk_usage(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str
 def prune_old_mobile_replays(
     data_dir: Path = DEFAULT_DATA_DIR,
     *,
-    max_sets: int = 30,
+    max_sets: int = 0,
     max_cache_bytes: int | None = None,
+    exclude_quark_ids: set[str] | frozenset[str] | None = None,
 ) -> list[str]:
-    """Delete oldest unprotected full-round MP4 folders beyond disk cap (default `5 GB`) or `max_sets`.
+    """Delete oldest unprotected full-round MP4 folders beyond disk cap (default `5 GB`) or explicit `max_sets`.
 
     Matches referenced by Saved Moments (`annotations.jsonl`), Select Marks (`queue.jsonl`),
-    Set Notes (`set_notes.jsonl`), or Playlists (`playlists.jsonl`) are NEVER pruned.
+    Set Notes (`set_notes.jsonl`), Playlists (`playlists.jsonl`), Takeover Responses
+    (`takeover_responses.jsonl`), or `exclude_quark_ids` are NEVER pruned.
     """
     data_root = data_dir.resolve()
     replays_root = data_root / "replays"
@@ -2261,9 +2263,12 @@ def prune_old_mobile_replays(
     if max_sets <= 0 and eff_max_bytes <= 0:
         return []
 
-    protected = get_protected_replay_quark_ids(data_root)
+    protected = set(get_protected_replay_quark_ids(data_root))
+    if exclude_quark_ids:
+        protected.update(str(q) for q in exclude_quark_ids if q)
     entries: list[tuple[float, int, bool, Path]] = []
     total_bytes = 0
+    unprotected_remaining = 0
     for d in replays_root.iterdir():
         if not d.is_dir():
             continue
@@ -2271,15 +2276,17 @@ def prune_old_mobile_replays(
         mtime = mf.stat().st_mtime if mf.exists() else d.stat().st_mtime
         size_b = _dir_size_bytes(d)
         total_bytes += size_b
-        entries.append((mtime, size_b, d.name in protected, d))
+        is_prot = d.name in protected
+        if not is_prot:
+            unprotected_remaining += 1
+        entries.append((mtime, size_b, is_prot, d))
 
     # Sort oldest-first so we always evict the stalest unprotected sets first
     entries.sort(key=lambda x: x[0])
-    remaining_count = len(entries)
     removed: list[str] = []
 
     for _, size_b, is_protected, old_dir in entries:
-        over_sets = max_sets > 0 and remaining_count > max_sets
+        over_sets = max_sets > 0 and unprotected_remaining > max_sets
         over_bytes = eff_max_bytes > 0 and total_bytes > eff_max_bytes
         if not over_sets and not over_bytes:
             break
@@ -2287,7 +2294,7 @@ def prune_old_mobile_replays(
             continue
         shutil.rmtree(old_dir, ignore_errors=True)
         removed.append(old_dir.name)
-        remaining_count -= 1
+        unprotected_remaining -= 1
         total_bytes = max(0, total_bytes - size_b)
 
     return removed
