@@ -160,6 +160,14 @@ const state = {
   rangeStartGf: null,
   rangeEndGf: null,
   loopPreviewActive: false,
+  loopInputMode: (() => {
+    try {
+      return localStorage.getItem("fc_loop_input_mode") === "tap" ? "tap" : "slider";
+    } catch (_) {
+      return "slider";
+    }
+  })(),
+  loopPendingStartGf: null,
   studioEditId: null,
   studioEditSource: "annotation", // annotation | select_mark | takeover_response
   studioEditKind: "note",

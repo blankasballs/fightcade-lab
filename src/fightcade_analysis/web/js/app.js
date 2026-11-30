@@ -217,7 +217,9 @@ function navigateTo(view, updateHash = true) {
   if (typeof video !== "undefined" && video) video.pause();
   if (view !== "studio") {
     state.loopPreviewActive = false;
+    state.loopPendingStartGf = null;
     if (typeof syncLoopPreviewUi === "function") syncLoopPreviewUi();
+    if (typeof syncLoopInputModeUi === "function") syncLoopInputModeUi();
     if (typeof stopAllStudioCardPreviews === "function") stopAllStudioCardPreviews();
     if (typeof revokeMediaBlob === "function") {
       revokeMediaBlob("studio_round");
@@ -723,6 +725,16 @@ document.addEventListener("keydown", e => {
       e.preventDefault();
       return;
     }
+    if (state.activeView === "studio" && state.loopPendingStartGf != null) {
+      state.loopPendingStartGf = null;
+      if (typeof syncLoopInputModeUi === "function") syncLoopInputModeUi();
+      const r = typeof curRound === "function" ? curRound() : null;
+      if (r && typeof drawTimeline === "function" && typeof currentGf === "function") {
+        drawTimeline(r, currentGf() - r.start_gf);
+      }
+      e.preventDefault();
+      return;
+    }
     if (state.activeView === "studio" && state.composerOpen && typeof closeComposer === "function") {
       e.preventDefault();
       closeComposer(true);
@@ -768,6 +780,14 @@ document.addEventListener("keydown", e => {
     else if (e.key === "ArrowRight") { e.preventDefault(); stepFrames(20); }
     else if (e.key === "[") { e.preventDefault(); markRangeBound("start"); }
     else if (e.key === "]") { e.preventDefault(); markRangeBound("end"); }
+    else if (e.key === "l" || e.key === "L") {
+      e.preventDefault();
+      if (state.loopInputMode === "tap") {
+        if (typeof handleTapLoopButton === "function") handleTapLoopButton();
+      } else if (typeof hasActiveLoopRange === "function" && hasActiveLoopRange() && typeof toggleLoopPreview === "function") {
+        toggleLoopPreview();
+      }
+    }
     else if (e.key === "m" || e.key === "M" || e.key === "n" || e.key === "N") { e.preventDefault(); openComposer(); }
   }
 });
@@ -1156,6 +1176,7 @@ document.addEventListener("visibilitychange", () => {
 // ---------- BOOT ----------
 async function initApp() {
   syncThemeUi();
+  if (typeof syncLoopInputModeUi === "function") syncLoopInputModeUi();
   initMobileTopbarAutoHide();
   initDesktopTooltips();
   const userInp = document.getElementById("usernameInput");

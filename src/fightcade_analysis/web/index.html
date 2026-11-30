@@ -345,6 +345,13 @@
             <canvas id="timelineCanvas" width="860" height="128"></canvas>
             <div class="timeline-footer">
               <button id="btnToggleEvents" class="ghost sm events-toggle-btn" data-tip="Show or hide clickable damage, Super &amp; Select event jump chips" onclick="toggleEventChipsRow()">Events ▾</button>
+              <div class="timeline-loop-controls">
+                <button id="btnTapLoop" type="button" class="sm tap-loop-btn hidden" aria-pressed="false" data-tip="Tap once to mark loop start, tap again to mark loop end, tap a third time to clear (Shortcut: L)" onclick="handleTapLoopButton()">Start Loop</button>
+                <div id="loopModeToggle" class="loop-mode-seg" role="group" aria-label="Loop input mode">
+                  <button id="btnLoopModeSlider" type="button" class="loop-mode-btn active" aria-pressed="true" data-tip="Drag handles on the timeline to trim your loop" onclick="setLoopInputMode('slider')">Handles</button>
+                  <button id="btnLoopModeTap" type="button" class="loop-mode-btn" aria-pressed="false" data-tip="Tap one button to mark loop start and end while scrubbing freely" onclick="setLoopInputMode('tap')">Tap</button>
+                </div>
+              </div>
             </div>
             <div id="eventChips" class="chips event-chips hidden" style="margin-top:4px;"></div>
           </div>
@@ -374,7 +381,7 @@
               <div id="composerTagPicker"></div>
               <div id="composerCollectionsPicker" class="unified-picker"></div>
               <div class="composer-footer">
-                <span class="composer-hint">Drag timeline handles to trim · Ctrl+Enter to save</span>
+                <span id="composerHint" class="composer-hint">Drag timeline handles to trim · Ctrl+Enter to save</span>
                 <div class="row" style="gap:6px; flex-wrap:nowrap;">
                   <button type="button" class="sm" data-tip="Cancel draft and clear loop bracket (Esc)" onclick="closeComposer()">Cancel</button>
                   <button id="btnSaveNote" type="button" class="emerald sm" data-tip="Save moment note to this replay and your Notebook (Ctrl+Enter)" onclick="saveAnnotation()">Save Moment</button>

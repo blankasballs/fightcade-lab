@@ -223,8 +223,10 @@ async function openMatch(qid, explicitPersp = null, jumpTarget = null, opts = {}
     state.setNoteObj = data.set_note || { note: "", tags: [] };
     state.activeRoundIdx = 0;
     state.proSearchResults = null;
+    state.loopPendingStartGf = null;
     cancelStudioInlineEdit(false);
     closeComposer(true);
+    syncLoopInputModeUi();
 
     state.activeView = "studio";
     const targetUrl = `/#replay/${encodeURIComponent(qid)}`;
@@ -750,10 +752,12 @@ function loadRound(idx, opts = {}) {
   state.activeRoundIdx = idx;
   state.activeMatchId = mf.rounds[idx].match_id || state.activeMatchId;
   state.playStopGf = null;
+  state.loopPendingStartGf = null;
   stopAllStudioCardPreviews();
   cancelStudioInlineEdit(false);
   closeComposer(false);
   clearRange();
+  syncLoopInputModeUi();
   const r = mf.rounds[idx];
   hideTimelineTooltip();
   _studioPendingAutoPlay = Boolean(opts && opts.autoPlay);
@@ -1276,68 +1280,115 @@ function drawTimeline(r, curOff) {
 
   _timelineHitTargets = hits;
 
-  // Interactive Practice Loop brace bar & draggable trim handles
-  if (hasLoop) {
-    const activeZone = _timelineDragMode || _timelineHoverZone;
-    const braceW = Math.max(6, loopX2 - loopX1);
-    const moveLit = activeZone === "move";
-    const startLit = activeZone === "start";
-    const endLit = activeZone === "end";
-
-    // Top loop brace bar
-    ctx.save();
-    ctx.fillStyle = moveLit
-      ? (light ? "#f59e0b" : "#fbbf24")
-      : (light ? "rgba(217, 119, 6, 0.90)" : "rgba(245, 158, 11, 0.88)");
-    _fillRoundRect(ctx, loopX1, 0, braceW, LOOP_BRACE_CANVAS_H, 4);
+  // Interactive Practice Loop visuals (Handles mode vs Tap mode + pending A-pin)
+  const drawTapPinBadge = (edgeX, label) => {
+    const tagW = 16;
+    const tagH = 14;
+    const tagX = Math.max(1, Math.min(w - tagW - 1, edgeX - tagW / 2));
+    const tagY = 2;
+    ctx.fillStyle = light ? "#d97706" : "#fbbf24";
+    _fillRoundRect(ctx, tagX, tagY, tagW, tagH, 3);
     ctx.fill();
+    ctx.fillStyle = light ? "#ffffff" : "#0b0f19";
+    ctx.font = "bold 10px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, tagX + tagW / 2, tagY + tagH / 2 + 0.5);
+  };
 
-    // Subtle center drag-grip lines on top brace
-    if (braceW >= 28) {
-      const cx = loopX1 + braceW / 2;
-      const gripColor = light ? "rgba(255, 255, 255, 0.85)" : "rgba(11, 15, 25, 0.65)";
-      ctx.fillStyle = gripColor;
-      for (let g = -1; g <= 1; g++) {
-        ctx.fillRect(cx + g * 5 - 1, 5, 2, LOOP_BRACE_CANVAS_H - 10);
-      }
-    }
-
-    // Crisp left & right vertical trim lines
-    const drawTrimHandle = (edgeX, side, lit) => {
-      const strokeCol = lit
-        ? (light ? "#b45309" : "#fde047")
-        : (light ? "#d97706" : "#fbbf24");
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = lit ? 3.5 : 2.5;
+  if (hasLoop) {
+    ctx.save();
+    if (state.loopInputMode === "tap") {
+      // Tap mode: clean vertical A/B markers without draggable handle pills or top drag brace
+      ctx.strokeStyle = light ? "#d97706" : "#fbbf24";
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(edgeX, 0);
-      ctx.lineTo(edgeX, h);
+      ctx.moveTo(loopX1, 0);
+      ctx.lineTo(loopX1, h);
+      ctx.moveTo(loopX2, 0);
+      ctx.lineTo(loopX2, h);
       ctx.stroke();
+      drawTapPinBadge(loopX1, "A");
+      drawTapPinBadge(loopX2, "B");
+    } else {
+      const activeZone = _timelineDragMode || _timelineHoverZone;
+      const braceW = Math.max(6, loopX2 - loopX1);
+      const moveLit = activeZone === "move";
+      const startLit = activeZone === "start";
+      const endLit = activeZone === "end";
 
-      // Visible grab pill tab on the upper-mid edge
-      const pillW = 12;
-      const pillH = 38;
-      const pillY = Math.round(LOOP_BRACE_CANVAS_H + (h - LOOP_BRACE_CANVAS_H) * 0.28);
-      const rawPillX = side === "start" ? (edgeX - pillW / 2) : (edgeX - pillW / 2);
-      const pillX = Math.max(1, Math.min(w - pillW - 1, rawPillX));
-
-      ctx.fillStyle = lit
-        ? (light ? "#b45309" : "#fde047")
-        : (light ? "#d97706" : "#f59e0b");
-      _fillRoundRect(ctx, pillX, pillY, pillW, pillH, 4);
+      // Top loop brace bar
+      ctx.fillStyle = moveLit
+        ? (light ? "#f59e0b" : "#fbbf24")
+        : (light ? "rgba(217, 119, 6, 0.90)" : "rgba(245, 158, 11, 0.88)");
+      _fillRoundRect(ctx, loopX1, 0, braceW, LOOP_BRACE_CANVAS_H, 4);
       ctx.fill();
-      ctx.strokeStyle = light ? "#ffffff" : "#0b101d";
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
 
-      // Twin vertical grip bars inside the handle pill
-      ctx.fillStyle = light ? "#ffffff" : "#0b101d";
-      ctx.fillRect(pillX + 3.5, pillY + 9, 1.8, pillH - 18);
-      ctx.fillRect(pillX + pillW - 5.3, pillY + 9, 1.8, pillH - 18);
-    };
+      // Subtle center drag-grip lines on top brace
+      if (braceW >= 28) {
+        const cx = loopX1 + braceW / 2;
+        const gripColor = light ? "rgba(255, 255, 255, 0.85)" : "rgba(11, 15, 25, 0.65)";
+        ctx.fillStyle = gripColor;
+        for (let g = -1; g <= 1; g++) {
+          ctx.fillRect(cx + g * 5 - 1, 5, 2, LOOP_BRACE_CANVAS_H - 10);
+        }
+      }
 
-    drawTrimHandle(loopX1, "start", startLit);
-    drawTrimHandle(loopX2, "end", endLit);
+      // Crisp left & right vertical trim lines
+      const drawTrimHandle = (edgeX, side, lit) => {
+        const strokeCol = lit
+          ? (light ? "#b45309" : "#fde047")
+          : (light ? "#d97706" : "#fbbf24");
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = lit ? 3.5 : 2.5;
+        ctx.beginPath();
+        ctx.moveTo(edgeX, 0);
+        ctx.lineTo(edgeX, h);
+        ctx.stroke();
+
+        // Visible grab pill tab on the upper-mid edge
+        const pillW = 12;
+        const pillH = 38;
+        const pillY = Math.round(LOOP_BRACE_CANVAS_H + (h - LOOP_BRACE_CANVAS_H) * 0.28);
+        const rawPillX = side === "start" ? (edgeX - pillW / 2) : (edgeX - pillW / 2);
+        const pillX = Math.max(1, Math.min(w - pillW - 1, rawPillX));
+
+        ctx.fillStyle = lit
+          ? (light ? "#b45309" : "#fde047")
+          : (light ? "#d97706" : "#f59e0b");
+        _fillRoundRect(ctx, pillX, pillY, pillW, pillH, 4);
+        ctx.fill();
+        ctx.strokeStyle = light ? "#ffffff" : "#0b101d";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Twin vertical grip bars inside the handle pill
+        ctx.fillStyle = light ? "#ffffff" : "#0b101d";
+        ctx.fillRect(pillX + 3.5, pillY + 9, 1.8, pillH - 18);
+        ctx.fillRect(pillX + pillW - 5.3, pillY + 9, 1.8, pillH - 18);
+      };
+
+      drawTrimHandle(loopX1, "start", startLit);
+      drawTrimHandle(loopX2, "end", endLit);
+    }
+    ctx.restore();
+  } else if (state.loopPendingStartGf != null) {
+    const pinX = Math.max(0, Math.min(w, ((state.loopPendingStartGf - r.start_gf) / total) * w));
+    const curX = Math.max(0, Math.min(w, (curOff / total) * w));
+    const bandLeft = Math.min(pinX, curX);
+    const bandW = Math.abs(curX - pinX);
+    ctx.save();
+    if (bandW > 0.5) {
+      ctx.fillStyle = light ? "rgba(217, 119, 6, 0.14)" : "rgba(251, 191, 36, 0.14)";
+      ctx.fillRect(bandLeft, 0, bandW, h);
+    }
+    ctx.strokeStyle = light ? "#d97706" : "#fbbf24";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(pinX, 0);
+    ctx.lineTo(pinX, h);
+    ctx.stroke();
+    drawTapPinBadge(pinX, "A");
     ctx.restore();
   }
 
@@ -1348,7 +1399,7 @@ function drawTimeline(r, curOff) {
 }
 
 function _hitTestTimelineLoop(e) {
-  if (!canvas || !hasActiveLoopRange()) return null;
+  if (!canvas || !hasActiveLoopRange() || state.loopInputMode === "tap") return null;
   const r = curRound();
   if (!r) return null;
   const rect = canvas.getBoundingClientRect();
@@ -1697,6 +1748,7 @@ function setDefaultLoopAroundPlayhead(pauseVideo = true) {
   if (pauseVideo && video) video.pause();
   state.loopPreviewActive = false;
   state.playStopGf = null;
+  state.loopPendingStartGf = null;
   const { start, end } = computeDefaultLoopBounds(r, currentGf());
   state.rangeStartGf = start;
   state.rangeEndGf = end;
@@ -1708,6 +1760,7 @@ function setDefaultLoopAroundPlayhead(pauseVideo = true) {
 function markRangeBound(which) {
   const r = curRound();
   if (!r) return;
+  state.loopPendingStartGf = null;
   const rStart = r.start_gf;
   const rSpan = roundGfSpan(r);
   const rEnd = rStart + rSpan;
@@ -1746,6 +1799,7 @@ function markRangeBound(which) {
 
 function clearRange() {
   state.loopPreviewActive = false;
+  state.loopPendingStartGf = null;
   state.rangeStartGf = null;
   state.rangeEndGf = null;
   _timelineHoverZone = null;
@@ -1754,6 +1808,112 @@ function clearRange() {
   updateComposerAnchorBadge();
   const r = curRound();
   if (r) drawTimeline(r, currentGf() - r.start_gf);
+}
+
+function setLoopInputMode(mode) {
+  const next = mode === "tap" ? "tap" : "slider";
+  state.loopInputMode = next;
+  state.loopPendingStartGf = null;
+  _timelineHoverZone = null;
+  try {
+    localStorage.setItem("fc_loop_input_mode", next);
+  } catch (_) {}
+  if (canvas && !_timelineDragMode) canvas.style.cursor = "pointer";
+  syncLoopInputModeUi();
+  const r = curRound();
+  if (r) drawTimeline(r, currentGf() - r.start_gf);
+}
+
+function syncLoopInputModeUi() {
+  const isTap = state.loopInputMode === "tap";
+  const btnSlider = document.getElementById("btnLoopModeSlider");
+  const btnTapMode = document.getElementById("btnLoopModeTap");
+  if (btnSlider) {
+    btnSlider.classList.toggle("active", !isTap);
+    btnSlider.setAttribute("aria-pressed", isTap ? "false" : "true");
+  }
+  if (btnTapMode) {
+    btnTapMode.classList.toggle("active", isTap);
+    btnTapMode.setAttribute("aria-pressed", isTap ? "true" : "false");
+  }
+
+  const tapBtn = document.getElementById("btnTapLoop");
+  if (tapBtn) {
+    tapBtn.classList.toggle("hidden", !isTap);
+    if (state.loopPendingStartGf != null) {
+      tapBtn.textContent = "Set Loop End";
+      tapBtn.classList.add("is-marking");
+      tapBtn.classList.remove("is-active");
+      tapBtn.setAttribute("aria-pressed", "true");
+    } else if (hasActiveLoopRange()) {
+      const r = curRound();
+      const dur = formatClipDuration(state.rangeStartGf, state.rangeEndGf, (r && r.fps) || 60) || "0.1s";
+      tapBtn.textContent = `Loop ${dur} ×`;
+      tapBtn.classList.remove("is-marking");
+      tapBtn.classList.add("is-active");
+      tapBtn.setAttribute("aria-pressed", "true");
+    } else {
+      tapBtn.textContent = "Start Loop";
+      tapBtn.classList.remove("is-marking", "is-active");
+      tapBtn.setAttribute("aria-pressed", "false");
+    }
+  }
+
+  const hintEl = document.getElementById("composerHint");
+  if (hintEl) {
+    hintEl.textContent = isTap
+      ? "Use Start/End Loop to trim · Ctrl+Enter to save"
+      : "Drag timeline handles to trim · Ctrl+Enter to save";
+  }
+}
+
+function handleTapLoopButton() {
+  const r = curRound();
+  if (!r) return;
+  const rStart = Number(r.start_gf || 0);
+  const rSpan = roundGfSpan(r);
+  const rEnd = rStart + rSpan;
+  const gf = Math.round(Math.max(rStart, Math.min(rEnd, currentGf())));
+
+  // Tap 2: pending A-pin exists -> lock B and immediately start looping
+  if (state.loopPendingStartGf != null) {
+    let a = Math.max(rStart, Math.min(rEnd, Number(state.loopPendingStartGf)));
+    let b = gf;
+    if (b < a) {
+      const tmp = a;
+      a = b;
+      b = tmp;
+    }
+    const minSpan = Math.min(MIN_LOOP_FRAMES, Math.max(1, rSpan));
+    if (b - a < minSpan) {
+      b = Math.min(rEnd, a + minSpan);
+      if (b - a < minSpan) {
+        a = Math.max(rStart, b - minSpan);
+      }
+    }
+    state.loopPendingStartGf = null;
+    state.rangeStartGf = Math.round(a);
+    state.rangeEndGf = Math.round(b);
+    updateRangeBanner();
+    updateHudAndTimeline();
+    updateComposerAnchorBadge();
+    startLoopPreview();
+    return;
+  }
+
+  // Tap 3: active loop exists & no pending A-pin -> clear loop back to Idle
+  if (hasActiveLoopRange()) {
+    clearRange();
+    return;
+  }
+
+  // Tap 1: Idle -> drop A-pin at playhead without forcing pause
+  state.loopPreviewActive = false;
+  state.playStopGf = null;
+  state.loopPendingStartGf = gf;
+  syncLoopPreviewUi();
+  syncLoopInputModeUi();
+  drawTimeline(r, currentGf() - rStart);
 }
 
 function startLoopPreview() {
@@ -1857,6 +2017,7 @@ function updateRangeBanner() {
       proPill.setAttribute("data-tip", `Current frame: gf${currentGf()}`);
     }
     syncLoopPreviewUi();
+    syncLoopInputModeUi();
     updateComposerAnchorBadge();
     updateStudioInlineLoopPill();
     return;
@@ -1877,6 +2038,7 @@ function updateRangeBanner() {
     proPill.setAttribute("data-tip", `Practice Loop: gf${s}–${e}`);
   }
   syncLoopPreviewUi();
+  syncLoopInputModeUi();
   updateComposerAnchorBadge();
   updateStudioInlineLoopPill();
 }
