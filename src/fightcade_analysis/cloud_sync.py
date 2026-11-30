@@ -49,6 +49,8 @@ _LOCAL_VALID_PL_KINDS: frozenset[str] = frozenset({"drill", "study", "matchup", 
 _RESPONSE_META_KEYS: tuple[str, ...] = (
     "hp_delta_self",
     "hp_delta_opp",
+    "self_ko",
+    "opp_ko",
     "frame_count",
     "self_hp_start",
     "self_hp_end",

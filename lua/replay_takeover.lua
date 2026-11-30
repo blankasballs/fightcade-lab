@@ -282,12 +282,19 @@ local function make_empty_rep()
     start_p2_hp = 0,
     end_p1_hp = 0,
     end_p2_hp = 0,
+    end_p1_ko = 0,
+    end_p2_ko = 0,
   }
 end
 
+local function read_hp_and_ko(base_addr)
+  local raw = memory.readbyte(base_addr + 0x9F)
+  if raw > 200 then return 0, 1 end
+  return raw, 0
+end
+
 local function read_clamped_hp(base_addr)
-  local hp = memory.readbyte(base_addr + 0x9F)
-  if hp > 200 then return 0 end
+  local hp, _ = read_hp_and_ko(base_addr)
   return hp
 end
 
@@ -486,7 +493,9 @@ local function save_rep_to_disk(which)
     '  "start_p1_hp": %d,\n' ..
     '  "start_p2_hp": %d,\n' ..
     '  "end_p1_hp": %d,\n' ..
-    '  "end_p2_hp": %d\n' ..
+    '  "end_p2_hp": %d,\n' ..
+    '  "end_p1_ko": %d,\n' ..
+    '  "end_p2_ko": %d\n' ..
     '}\n',
     json_escape_str(export_id),
     json_escape_str(PARENT_MOMENT_ID),
@@ -501,7 +510,9 @@ local function save_rep_to_disk(which)
     rep.start_p1_hp,
     rep.start_p2_hp,
     rep.end_p1_hp,
-    rep.end_p2_hp
+    rep.end_p2_hp,
+    rep.end_p1_ko or 0,
+    rep.end_p2_ko or 0
   )
 
   local jf, jerr = io.open(tmp_json, "w")
@@ -1499,8 +1510,8 @@ local function on_before()
     local rep = state.current_rep
     local p1_m = encode_input_mask(state.effective_input, "P1")
     local p2_m = encode_input_mask(state.effective_input, "P2")
-    local p1_hp = read_clamped_hp(P1_BASE)
-    local p2_hp = read_clamped_hp(P2_BASE)
+    local p1_hp, p1_ko = read_hp_and_ko(P1_BASE)
+    local p2_hp, p2_ko = read_hp_and_ko(P2_BASE)
     if #rep.frames == 0 then
       rep.start_gf = next_gf
       rep.start_p1_hp = p1_hp
@@ -1509,6 +1520,8 @@ local function on_before()
     rep.end_gf = next_gf
     rep.end_p1_hp = p1_hp
     rep.end_p2_hp = p2_hp
+    rep.end_p1_ko = p1_ko
+    rep.end_p2_ko = p2_ko
     rep.frames[#rep.frames + 1] = { gf = next_gf, p1 = p1_m, p2 = p2_m }
   end
   sync_emu_speed()
@@ -1525,8 +1538,12 @@ local function on_after()
 
   local is_frozen = (not state.sandbox_mode) and (state.phase == "paused" or state.phase == "countdown")
   if (not is_frozen) and (not is_any_menu_open()) and state.phase == "running" and state.current_rep and (not state.current_rep.sealed) and #state.current_rep.frames > 0 then
-    state.current_rep.end_p1_hp = read_clamped_hp(P1_BASE)
-    state.current_rep.end_p2_hp = read_clamped_hp(P2_BASE)
+    local p1_hp, p1_ko = read_hp_and_ko(P1_BASE)
+    local p2_hp, p2_ko = read_hp_and_ko(P2_BASE)
+    state.current_rep.end_p1_hp = p1_hp
+    state.current_rep.end_p2_hp = p2_hp
+    state.current_rep.end_p1_ko = p1_ko
+    state.current_rep.end_p2_ko = p2_ko
   end
   if bridge then
     pcall(bridge.step_frame, state.effective_input, USER_PLAYER, state.sandbox_mode, is_frozen)

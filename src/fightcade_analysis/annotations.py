@@ -379,6 +379,8 @@ def create_annotation(
     inputs_str = str(payload.get("inputs") or "").strip() or None
     hp_delta_self = int(payload["hp_delta_self"]) if payload.get("hp_delta_self") not in (None, "") else None
     hp_delta_opp = int(payload["hp_delta_opp"]) if payload.get("hp_delta_opp") not in (None, "") else None
+    self_ko = (1 if int(payload["self_ko"]) > 0 else 0) if payload.get("self_ko") not in (None, "") else None
+    opp_ko = (1 if int(payload["opp_ko"]) > 0 else 0) if payload.get("opp_ko") not in (None, "") else None
     frame_count = int(payload["frame_count"]) if payload.get("frame_count") not in (None, "") else None
 
     now_iso = datetime.now().isoformat(timespec="seconds")
@@ -419,6 +421,10 @@ def create_annotation(
         record["hp_delta_self"] = hp_delta_self
     if hp_delta_opp is not None:
         record["hp_delta_opp"] = hp_delta_opp
+    if self_ko is not None:
+        record["self_ko"] = self_ko
+    if opp_ko is not None:
+        record["opp_ko"] = opp_ko
     if frame_count is not None:
         record["frame_count"] = frame_count
 

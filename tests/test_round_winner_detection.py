@@ -151,24 +151,25 @@ def test_authoritative_rounds_won_in_tail_cross_round_and_reset_guard() -> None:
     assert determine_round_winner(df_dko_both_inc) == 0
 
 
-def test_time_over_hp_percentage_comparison() -> None:
-    # Akuma (136 max HP) at 70 HP (51.5%) beats Hugo (192 max HP) at 90 HP (46.9%) on Time Over
-    df_to_p1 = pd.DataFrame(
+def test_time_over_canonical_160_hp_and_mid_round_abort_guard() -> None:
+    # Clipped round where P1 max observed HP was 100 and P2 max was 160:
+    # Canonical sfiii3nr1 max HP is 160 for all chars, so 90 HP beats 70 HP on Time Over (timer == 0).
+    df_to_p2 = pd.DataFrame(
         {
-            "p1_hp": [136, 100, 70],
-            "p2_hp": [192, 140, 90],
-            "p1_ko": [0, 0, 0],
-            "p2_ko": [0, 0, 0],
-            "timer": [99, 40, 0],
+            "p1_hp": [100, 70],
+            "p2_hp": [160, 90],
+            "p1_ko": [0, 0],
+            "p2_ko": [0, 0],
+            "timer": [40, 0],
         }
     )
-    assert determine_round_winner(df_to_p1) == 1
+    assert determine_round_winner(df_to_p2) == 2
 
-    # Exact percentage tie (68/136 == 96/192 == 50%) -> Draw (0)
+    # Exact HP tie on Time Over (80 vs 80) -> Draw (0)
     df_to_tie = pd.DataFrame(
         {
-            "p1_hp": [136, 68],
-            "p2_hp": [192, 96],
+            "p1_hp": [160, 80],
+            "p2_hp": [160, 80],
             "p1_ko": [0, 0],
             "p2_ko": [0, 0],
             "timer": [99, 0],
@@ -188,6 +189,18 @@ def test_time_over_hp_percentage_comparison() -> None:
     )
     assert determine_round_winner(df_to_zero) == 0
 
+    # Mid-round disconnect/abort (has_ko_cols, neither KO'd, timer > 0) -> Draw/unresolved (0)
+    df_abort = pd.DataFrame(
+        {
+            "p1_hp": [160, 120],
+            "p2_hp": [160, 75],
+            "p1_ko": [0, 0],
+            "p2_ko": [0, 0],
+            "timer": [99, 72],
+        }
+    )
+    assert determine_round_winner(df_abort) == 0
+
 
 def test_legacy_parquet_fallback_magic_pixel_vs_double_ko() -> None:
     # Exact reproduction of 1795996744031-5200 M4R1 without p1_ko/p2_ko:
@@ -203,10 +216,6 @@ def test_legacy_parquet_fallback_magic_pixel_vs_double_ko() -> None:
         }
     )
     assert determine_round_winner(df_legacy_p1) == 1
-
-    # Zero-filled legacy CSV conversion (p1_ko=0, p2_ko=0, timer>0) also resolves cleanly
-    df_legacy_zerofill = df_legacy_p1.assign(p1_ko=0, p2_ko=0, p1_rounds_won=0, p2_rounds_won=0)
-    assert determine_round_winner(df_legacy_zerofill) == 1
 
     # Symmetric P2 magic-pixel survival -> 2
     df_legacy_p2 = pd.DataFrame(
@@ -232,8 +241,10 @@ def test_legacy_parquet_fallback_magic_pixel_vs_double_ko() -> None:
 
 
 def test_convert_csv_to_parquet_new_and_legacy_columns(tmp_path: Path) -> None:
+    from fightcade_analysis.csv_to_parquet import OPTIONAL_RAM_V2_COLUMNS
+
     new_cols = list(SCHEMA_DTYPES.keys())
-    legacy_cols = [c for c in new_cols if c not in ("p1_ko", "p2_ko", "p1_rounds_won", "p2_rounds_won")]
+    legacy_cols = [c for c in new_cols if c not in OPTIONAL_RAM_V2_COLUMNS]
 
     def _base_row(emu_f: int, gf: int, p1_hp: int, p2_hp: int) -> dict[str, int]:
         row = {c: 0 for c in legacy_cols}
@@ -253,11 +264,11 @@ def test_convert_csv_to_parquet_new_and_legacy_columns(tmp_path: Path) -> None:
         )
         return row
 
-    # 1. New CSV with p1_ko/p2_ko/rounds_won
+    # 1. New CSV with p1_ko/p2_ko/rounds_won/recv_hits/conn_marker/being_thrown
     new_rows = [
-        {**_base_row(1, 100, 0, 3), "p1_ko": 0, "p2_ko": 0, "p1_rounds_won": 0, "p2_rounds_won": 0},
-        {**_base_row(2, 101, 0, 0), "p1_ko": 0, "p2_ko": 1, "p1_rounds_won": 0, "p2_rounds_won": 0},
-        {**_base_row(3, 102, 0, 0), "p1_ko": 0, "p2_ko": 1, "p1_rounds_won": 1, "p2_rounds_won": 0},
+        {**_base_row(1, 100, 0, 3), "p1_ko": 0, "p2_ko": 0, "p1_rounds_won": 0, "p2_rounds_won": 0, "p1_recv_hits": 0, "p2_recv_hits": 0, "p1_conn_marker": 0, "p2_conn_marker": 0, "p1_being_thrown": 0, "p2_being_thrown": 0},
+        {**_base_row(2, 101, 0, 0), "p1_ko": 0, "p2_ko": 1, "p1_rounds_won": 0, "p2_rounds_won": 0, "p1_recv_hits": 0, "p2_recv_hits": 1, "p1_conn_marker": 0, "p2_conn_marker": 1, "p1_being_thrown": 0, "p2_being_thrown": 0},
+        {**_base_row(3, 102, 0, 0), "p1_ko": 0, "p2_ko": 1, "p1_rounds_won": 1, "p2_rounds_won": 0, "p1_recv_hits": 0, "p2_recv_hits": 1, "p1_conn_marker": 0, "p2_conn_marker": 0, "p1_being_thrown": 0, "p2_being_thrown": 0},
     ]
     new_csv = tmp_path / "new.csv"
     pd.DataFrame(new_rows, columns=new_cols).to_csv(new_csv, index=False)
@@ -267,10 +278,12 @@ def test_convert_csv_to_parquet_new_and_legacy_columns(tmp_path: Path) -> None:
     df_new = pd.read_parquet(new_pq)
     assert list(df_new["p2_ko"]) == [0, 1, 1]
     assert list(df_new["p1_rounds_won"]) == [0, 0, 1]
+    assert list(df_new["p2_recv_hits"]) == [0, 1, 1]
     assert str(df_new["p1_ko"].dtype) == "uint8"
+    assert str(df_new["p2_recv_hits"].dtype) == "uint16"
     assert determine_round_winner(df_new) == 1
 
-    # 2. Legacy CSV without the 4 new columns converts cleanly without error
+    # 2. Legacy CSV without optional RAM v2 columns converts cleanly without fabricating fake 0s
     legacy_rows = [_base_row(1, 100, 160, 160), _base_row(2, 101, 0, 3), _base_row(3, 102, 0, 3)] + [
         _base_row(4 + i, 103 + i, 0, 3) for i in range(6)
     ] + [_base_row(10, 109, 0, 0)]
@@ -280,9 +293,8 @@ def test_convert_csv_to_parquet_new_and_legacy_columns(tmp_path: Path) -> None:
     summary_legacy = convert_csv_to_parquet(legacy_csv, legacy_pq, quark_id="test-legacy")
     assert summary_legacy["rows"] == len(legacy_rows)
     df_legacy = pd.read_parquet(legacy_pq)
-    for col in ("p1_ko", "p2_ko", "p1_rounds_won", "p2_rounds_won"):
-        assert col in df_legacy.columns
-        assert str(df_legacy[col].dtype) == "uint8"
+    for col in OPTIONAL_RAM_V2_COLUMNS:
+        assert col not in df_legacy.columns
     assert determine_round_winner(df_legacy) == 1
 
 

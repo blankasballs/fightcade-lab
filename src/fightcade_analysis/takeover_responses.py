@@ -102,6 +102,8 @@ def validate_takeover_export(raw: dict[str, Any], *, data_dir: Path = DEFAULT_DA
         start_p2_hp = int(raw.get("start_p2_hp") or 0)
         end_p1_hp = int(raw.get("end_p1_hp") or 0)
         end_p2_hp = int(raw.get("end_p2_hp") or 0)
+        end_p1_ko = 1 if int(raw.get("end_p1_ko") or 0) > 0 else 0
+        end_p2_ko = 1 if int(raw.get("end_p2_ko") or 0) > 0 else 0
     except (TypeError, ValueError) as exc:
         raise ValueError("Numeric export fields must be integers") from exc
 
@@ -139,6 +141,8 @@ def validate_takeover_export(raw: dict[str, Any], *, data_dir: Path = DEFAULT_DA
         "start_p2_hp": max(0, min(200, start_p2_hp)),
         "end_p1_hp": max(0, min(200, end_p1_hp)),
         "end_p2_hp": max(0, min(200, end_p2_hp)),
+        "end_p1_ko": end_p1_ko,
+        "end_p2_ko": end_p2_ko,
     }
 
 
@@ -153,6 +157,15 @@ def compute_perspective_hp_deltas(export_doc: dict[str, Any]) -> tuple[int, int]
     if int(export_doc.get("perspective", 1)) == 2:
         return (p2_delta, p1_delta)
     return (p1_delta, p2_delta)
+
+
+def compute_perspective_ko_flags(export_doc: dict[str, Any]) -> tuple[int, int]:
+    """Return `(self_ko, opp_ko)` (`0` or `1`) projected by `perspective`."""
+    p1_ko = 1 if int(export_doc.get("end_p1_ko", 0) or 0) > 0 else 0
+    p2_ko = 1 if int(export_doc.get("end_p2_ko", 0) or 0) > 0 else 0
+    if int(export_doc.get("perspective", 1)) == 2:
+        return (p2_ko, p1_ko)
+    return (p1_ko, p2_ko)
 
 
 def _render_response_media(
@@ -391,6 +404,7 @@ def render_takeover_response(
     )
 
     hp_delta_self, hp_delta_opp = compute_perspective_hp_deltas(exp)
+    self_ko, opp_ko = compute_perspective_ko_flags(exp)
 
     # Inherit round_id / owner from parent annotation if available and missing
     parent_id = exp["parent_moment_id"]
@@ -429,6 +443,8 @@ def render_takeover_response(
             "inputs": str(resp_inputs.resolve()),
             "hp_delta_self": hp_delta_self,
             "hp_delta_opp": hp_delta_opp,
+            "self_ko": self_ko,
+            "opp_ko": opp_ko,
             "frame_count": n_frames,
             "note": "",
             "tags": [],

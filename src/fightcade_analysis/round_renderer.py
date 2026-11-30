@@ -265,13 +265,15 @@ def determine_round_winner(
             if d2 > d1 and d2 > 0:
                 return 2
 
-    # Priority 2: Authoritative RAM KO flags (0xFF on KO vs 0 on alive magic pixel)
+    # Priority 2: Authoritative RAM KO flags (0xFF on KO vs 0 on alive magic pixel).
+    # Check the final non-null value (not tail.any()) so a late Gill Resurrection
+    # within 20 frames of round end is not falsely treated as KO'd.
     has_ko_cols = "p1_ko" in df_r.columns and "p2_ko" in df_r.columns
     if has_ko_cols:
-        p1_ko_s = df_r["p1_ko"].dropna().tail(20)
-        p2_ko_s = df_r["p2_ko"].dropna().tail(20)
-        p1_ko = bool((p1_ko_s > 0).any()) if len(p1_ko_s) else False
-        p2_ko = bool((p2_ko_s > 0).any()) if len(p2_ko_s) else False
+        p1_ko_s = df_r["p1_ko"].dropna()
+        p2_ko_s = df_r["p2_ko"].dropna()
+        p1_ko = bool(int(p1_ko_s.iloc[-1]) > 0) if len(p1_ko_s) else False
+        p2_ko = bool(int(p2_ko_s.iloc[-1]) > 0) if len(p2_ko_s) else False
         if p2_ko and not p1_ko:
             return 1
         if p1_ko and not p2_ko:
@@ -286,8 +288,6 @@ def determine_round_winner(
 
     end_p1_hp = int(p1_hp_s.iloc[-1])
     end_p2_hp = int(p2_hp_s.iloc[-1])
-    p1_max_hp = max(1, int(p1_hp_s.max()))
-    p2_max_hp = max(1, int(p2_hp_s.max()))
 
     end_timer: int | None = None
     if "timer" in df_r.columns:
@@ -295,42 +295,64 @@ def determine_round_winner(
         if len(t_s):
             end_timer = int(t_s.iloc[-1])
 
-    # Priority 3: Time Over (neither side KO'd -> compare remaining HP percentage via exact cross-multiply)
-    if has_ko_cols and (end_p1_hp > 0 or end_p2_hp > 0 or (end_timer is not None and end_timer == 0)):
-        lhs = end_p1_hp * p2_max_hp
-        rhs = end_p2_hp * p1_max_hp
-        if lhs > rhs:
+    # Priority 3: Time Over (neither side KO'd when authoritative KO columns exist).
+    # In sfiii3nr1, every character shares canonical max HP 160 (0xA0); stamina differences
+    # are damage-scaling multipliers, so direct end_hp comparison equals HP% comparison
+    # without breaking on clipped rounds.
+    # Mid-round disconnect guard: if timer > 0 and neither side is KO'd, the round aborted.
+    if has_ko_cols:
+        if end_timer is not None and end_timer > 0:
+            return 0
+        if end_p1_hp > end_p2_hp:
             return 1
-        if rhs > lhs:
+        if end_p2_hp > end_p1_hp:
             return 2
         return 0
 
-    # Priority 4: Legacy Parquet fallback (no KO flags, or zero-filled legacy CSV conversion with timer > 0)
-    if end_p1_hp > 0 or end_p2_hp > 0:
-        lhs = end_p1_hp * p2_max_hp
-        rhs = end_p2_hp * p1_max_hp
-        if lhs > rhs:
-            return 1
-        if rhs > lhs:
-            return 2
-        return 0
+    # Priority 4: Legacy Parquet fallback (no KO flags)
+    if end_p1_hp > end_p2_hp:
+        return 1
+    if end_p2_hp > end_p1_hp:
+        return 2
 
     # Both end_p1_hp == 0 and end_p2_hp == 0: distinguish magic-pixel survival from Double KO
-    if end_timer is not None and end_timer == 0:
-        return 0
+    if end_p1_hp == 0 and end_p2_hp == 0:
+        if end_timer is not None and end_timer == 0:
+            return 0
+        p1_vals = p1_hp_s.to_numpy(dtype=np.int64, copy=False)
+        p2_vals = p2_hp_s.to_numpy(dtype=np.int64, copy=False)
+        p1_nz = np.flatnonzero(p1_vals > 0)
+        p2_nz = np.flatnonzero(p2_vals > 0)
+        last_pos_p1 = int(p1_nz[-1]) if len(p1_nz) else None
+        last_pos_p2 = int(p2_nz[-1]) if len(p2_nz) else None
 
-    p1_vals = p1_hp_s.to_numpy(dtype=np.int64, copy=False)
-    p2_vals = p2_hp_s.to_numpy(dtype=np.int64, copy=False)
-    p1_nz = np.flatnonzero(p1_vals > 0)
-    p2_nz = np.flatnonzero(p2_vals > 0)
-    last_pos_p1 = int(p1_nz[-1]) if len(p1_nz) else None
-    last_pos_p2 = int(p2_nz[-1]) if len(p2_nz) else None
-
-    if last_pos_p2 is not None and (last_pos_p1 is None or (last_pos_p2 - last_pos_p1) >= 5):
-        return 1
-    if last_pos_p1 is not None and (last_pos_p2 is None or (last_pos_p1 - last_pos_p2) >= 5):
-        return 2
+        if last_pos_p2 is not None and (last_pos_p1 is None or (last_pos_p2 - last_pos_p1) >= 5):
+            return 1
+        if last_pos_p1 is not None and (last_pos_p2 is None or (last_pos_p1 - last_pos_p2) >= 5):
+            return 2
     return 0
+
+
+def _extract_round_ram_meta(df_r: pd.DataFrame) -> dict[str, int]:
+    """Extract starting RAM `rounds_won` counters and selected Super Arts when present in `df_r`."""
+    meta: dict[str, int] = {}
+    if df_r is None or df_r.empty:
+        return meta
+    if "p1_rounds_won" in df_r.columns and "p2_rounds_won" in df_r.columns:
+        p1_rw = df_r["p1_rounds_won"].dropna()
+        p2_rw = df_r["p2_rounds_won"].dropna()
+        if len(p1_rw) and len(p2_rw):
+            meta["p1_rounds_won_start"] = int(p1_rw.iloc[0])
+            meta["p2_rounds_won_start"] = int(p2_rw.iloc[0])
+    if "p1_sa" in df_r.columns:
+        s1 = df_r["p1_sa"].dropna()
+        if len(s1):
+            meta["p1_sa"] = int(s1.mode().iloc[0])
+    if "p2_sa" in df_r.columns:
+        s2 = df_r["p2_sa"].dropna()
+        if len(s2):
+            meta["p2_sa"] = int(s2.mode().iloc[0])
+    return meta
 
 
 def group_rounds_into_matches(
@@ -476,12 +498,22 @@ def _extract_hp_episodes(
     merge_gap: int = 45,
     chip_max_drop: int = 3,
     chip_gap_frames: int = 12,
+    recv_hits: np.ndarray | None = None,
+    blocking: np.ndarray | None = None,
+    being_thrown: np.ndarray | None = None,
+    opp_combo: np.ndarray | None = None,
+    superfreeze: np.ndarray | None = None,
 ) -> list[tuple[int, int]]:
     """Find `(start_gf, total_hp_lost)` damage episodes on a single player's HP series.
 
-    Anchors each episode on the exact frame (`idx + 1`) where HP actually drops, and trims
-    isolated leading chip-damage ticks (`<= chip_max_drop` HP separated by `> chip_gap_frames`
-    from a real hit) so a blocked fireball/special never pulls a later combo's tick early.
+    When authoritative CPS-3 RAM columns (`recv_hits`, `blocking`, `being_thrown`, `opp_combo`,
+    `superfreeze`) are supplied:
+      - Pure blocked-chip frames (`0 < blocking < 5`, `recv_hits` unchanged, `being_thrown == 0`)
+        are ignored so blocking multi-hit Supers never emits false hit markers.
+      - Continuous damage sequences stay merged across `> 45f` gaps whenever `opp_combo > 0`,
+        `being_thrown > 0`, or `superfreeze > 0` bridges the gap.
+
+    When `recv_hits` is absent (legacy Parquets), falls back to the heuristic chip trimmer.
     """
     if len(gfs) < 2:
         return []
@@ -490,32 +522,79 @@ def _extract_hp_episodes(
     if len(drop_indices) == 0:
         return []
 
+    use_ram = recv_hits is not None and len(recv_hits) == len(gfs)
+    has_blk = blocking is not None and len(blocking) == len(gfs)
+    has_thr = being_thrown is not None and len(being_thrown) == len(gfs)
+    has_cmb = opp_combo is not None and len(opp_combo) == len(gfs)
+    has_sfz = superfreeze is not None and len(superfreeze) == len(gfs)
+
+    active_seq: np.ndarray | None = None
+    if use_ram and (has_cmb or has_thr or has_sfz):
+        active_seq = np.zeros(len(gfs), dtype=bool)
+        if has_cmb:
+            active_seq |= opp_combo > 0
+        if has_thr:
+            active_seq |= being_thrown > 0
+        if has_sfz:
+            active_seq |= superfreeze > 0
+
     episodes: list[list[tuple[int, int]]] = []  # each episode is [(drop_frame_idx, drop_amt), ...]
+    n_len = len(gfs)
     for idx in drop_indices:
         drop = int(-diffs[idx])
-        f_idx = int(idx) + 1
-        if episodes and (int(gfs[f_idx]) - int(gfs[episodes[-1][-1][0]])) <= merge_gap:
+        i_prev = int(idx)
+        f_idx = i_prev + 1
+
+        if use_ram:
+            rh_prev = int(recv_hits[max(0, i_prev - 1)])
+            rh_mid = int(recv_hits[i_prev])
+            rh_cur = int(recv_hits[f_idx])
+            rh_next = int(recv_hits[min(n_len - 1, f_idx + 1)])
+            hit_inc = (rh_cur != rh_mid) or (rh_mid != rh_prev) or (rh_next != rh_cur)
+            blk_cur = int(blocking[f_idx]) if has_blk else 0
+            blk_prev = int(blocking[i_prev]) if has_blk else 0
+            is_blocking = (0 < blk_cur < 5) or (0 < blk_prev < 5)
+            is_thrown = bool(int(being_thrown[f_idx]) > 0 or int(being_thrown[i_prev]) > 0) if has_thr else False
+            if is_blocking and (not hit_inc) and (not is_thrown):
+                continue
+
+        should_merge = False
+        if episodes:
+            prev_f = episodes[-1][-1][0]
+            gf_gap = int(gfs[f_idx]) - int(gfs[prev_f])
+            if gf_gap <= merge_gap:
+                should_merge = True
+            elif active_seq is not None and f_idx > prev_f:
+                # Merge across > 45f gaps (e.g. Superfreeze / command grab / Aegis juggle)
+                # when neutral (non-combo, non-thrown, non-superfreeze) frames stay <= merge_gap.
+                neutral_frames = int(np.count_nonzero(~active_seq[prev_f:f_idx]))
+                if neutral_frames <= merge_gap:
+                    should_merge = True
+
+        if should_merge:
             episodes[-1].append((f_idx, drop))
         else:
             episodes.append([(f_idx, drop)])
 
     out: list[tuple[int, int]] = []
     for hits in episodes:
-        # If isolated small chip drops (<= chip_max_drop) precede a real hit (> chip_max_drop)
-        # by more than chip_gap_frames, anchor the episode at the real hit instead of the chip.
-        first_real = next((i for i, (_, d) in enumerate(hits) if d > chip_max_drop), None)
-        start_pos = 0
-        if first_real is not None and first_real > 0:
-            pos = first_real
-            while pos > 0:
-                gap = int(gfs[hits[pos][0]]) - int(gfs[hits[pos - 1][0]])
-                if gap <= chip_gap_frames:
-                    pos -= 1
-                else:
-                    break
-            start_pos = pos
+        if not use_ram:
+            # Legacy heuristic: trim isolated leading small chip drops (<= chip_max_drop)
+            first_real = next((i for i, (_, d) in enumerate(hits) if d > chip_max_drop), None)
+            start_pos = 0
+            if first_real is not None and first_real > 0:
+                pos = first_real
+                while pos > 0:
+                    gap = int(gfs[hits[pos][0]]) - int(gfs[hits[pos - 1][0]])
+                    if gap <= chip_gap_frames:
+                        pos -= 1
+                    else:
+                        break
+                start_pos = pos
+            trimmed = hits[start_pos:]
+        else:
+            trimmed = hits
 
-        trimmed = hits[start_pos:]
         tot = sum(d for _, d in trimmed)
         if tot >= min_loss:
             out.append((int(gfs[trimmed[0][0]]), int(tot)))
@@ -556,9 +635,31 @@ def extract_round_timeline_markers(
 
     raw_markers: list[dict[str, Any]] = []
 
+    def _opt_arr(col: str) -> np.ndarray | None:
+        if col not in sub.columns:
+            return None
+        return pd.to_numeric(sub[col], errors="coerce").fillna(0).to_numpy(dtype=np.int32)
+
+    sfz1 = _opt_arr("p1_superfreeze")
+    sfz2 = _opt_arr("p2_superfreeze")
+    any_sfz: np.ndarray | None = None
+    if sfz1 is not None or sfz2 is not None:
+        a1 = sfz1 if sfz1 is not None else np.zeros(len(gfs), dtype=np.int32)
+        a2 = sfz2 if sfz2 is not None else np.zeros(len(gfs), dtype=np.int32)
+        any_sfz = ((a1 > 0) | (a2 > 0)).astype(np.int32)
+
     # 1. Objective damage episodes (`side` = player who TOOK the damage)
-    for side, hp_arr in ((1, p1_hp), (2, p2_hp)):
-        for gf, dmg in _extract_hp_episodes(gfs, hp_arr, min_loss=14):
+    for side, opp, hp_arr in ((1, 2, p1_hp), (2, 1, p2_hp)):
+        for gf, dmg in _extract_hp_episodes(
+            gfs,
+            hp_arr,
+            min_loss=14,
+            recv_hits=_opt_arr(f"p{side}_recv_hits"),
+            blocking=_opt_arr(f"p{side}_blocking"),
+            being_thrown=_opt_arr(f"p{side}_being_thrown"),
+            opp_combo=_opt_arr(f"p{opp}_combo"),
+            superfreeze=any_sfz,
+        ):
             raw_markers.append({"gf": gf, "offset_f": max(0, gf - base_gf), "kind": "dmg", "side": side, "value": dmg})
 
     # 2. Superfreeze rising edges
@@ -1346,6 +1447,7 @@ def render_replay_rounds(
                 start_gf_override=actual_start if actual_start > 0 else None,
             )
             entry["winner"] = determine_round_winner(df_r, next_df_by_rid.get(rid))
+            entry.update(_extract_round_ram_meta(df_r))
             entry["markers"] = tl["markers"]
             entry["hp_curve"] = tl["hp_curve"]
             round_entries[rid] = entry
@@ -1381,6 +1483,7 @@ def render_replay_rounds(
                 "p1_char_name": pretty_char(p1_cid),
                 "p2_char_name": pretty_char(p2_cid),
                 "winner": winner,
+                **_extract_round_ram_meta(df_r),
                 "markers": tl["markers"],
                 "hp_curve": tl["hp_curve"],
             }
@@ -1563,14 +1666,31 @@ def build_and_write_replay_manifest(
 _PROG_CSV_COLS = {
     "game_frame",
     "round_id",
+    "timer",
     "p1_char",
     "p2_char",
+    "p1_sa",
+    "p2_sa",
     "p1_hp",
     "p2_hp",
+    "p1_ko",
+    "p2_ko",
+    "p1_rounds_won",
+    "p2_rounds_won",
     "p1_superfreeze",
     "p2_superfreeze",
     "p1_posture",
     "p2_posture",
+    "p1_blocking",
+    "p2_blocking",
+    "p1_combo",
+    "p2_combo",
+    "p1_recv_hits",
+    "p2_recv_hits",
+    "p1_conn_marker",
+    "p2_conn_marker",
+    "p1_being_thrown",
+    "p2_being_thrown",
 }
 _PROG_GF_RE = re.compile(r"^r(\d+)\.mp4\.gf$")
 
@@ -1641,7 +1761,7 @@ def publish_progressive_rounds(
                 usecols=lambda c: c in _PROG_CSV_COLS,
                 on_bad_lines="skip",
             )
-            for col in ("game_frame", "round_id", "p1_char", "p2_char", "p1_hp", "p2_hp"):
+            for col in _PROG_CSV_COLS:
                 if col in df_live.columns:
                     df_live[col] = pd.to_numeric(df_live[col], errors="coerce")
             df_live = df_live.dropna(subset=["game_frame", "round_id"])
@@ -1716,6 +1836,7 @@ def publish_progressive_rounds(
             "p1_char_name": pretty_char(p1_cid),
             "p2_char_name": pretty_char(p2_cid),
             "winner": winner,
+            **_extract_round_ram_meta(df_r),
             "markers": tl["markers"],
             "hp_curve": tl["hp_curve"],
         }
@@ -1858,6 +1979,7 @@ def finalize_single_pass_mobile_rounds(
                 "p1_char_name": pretty_char(p1_cid),
                 "p2_char_name": pretty_char(p2_cid),
                 "winner": winner,
+                **_extract_round_ram_meta(df_r),
                 "markers": tl["markers"],
                 "hp_curve": tl["hp_curve"],
             }

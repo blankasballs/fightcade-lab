@@ -696,9 +696,21 @@ function M.update_menu(live)
   pcall(menu_stack_update, m_inp)
 end
 
--- Helper: set directional back/forward relative to player's facing (`flip_x == 0` -> facing right)
-local function _set_back(out_tbl, p_obj)
-  if p_obj.flip_x == 0 then
+-- Helper: set directional back relative to opponent (Grouflon `flip_input == true` -> on left facing right -> "Left" is back)
+local function _set_back(out_tbl, p_obj, other_obj)
+  local on_left
+  if p_obj.flip_input ~= nil then
+    on_left = (p_obj.flip_input == true)
+  else
+    local opp = other_obj or (player_objects and p_obj.id and player_objects[3 - p_obj.id])
+    if opp then
+      on_left = ((p_obj.pos_x or 0) <= (opp.pos_x or 0))
+    else
+      -- In CPS-3 sfiii3nr1, flip_x == 0 means facing left (on right), non-zero means facing right (on left)
+      on_left = (p_obj.flip_x ~= 0)
+    end
+  end
+  if on_left then
     out_tbl[p_obj.prefix .. " Left"] = true
     out_tbl[p_obj.prefix .. " Right"] = false
   else
@@ -745,7 +757,7 @@ local function _player_has_active_threat(attacker, dummy)
   return false
 end
 
-local function _apply_reversal_input(out_tbl, dummy, rev_idx)
+local function _apply_reversal_input(out_tbl, dummy, rev_idx, attacker)
   local p = dummy.prefix
   if rev_idx == 2 then out_tbl[p .. " Weak Punch"] = true
   elseif rev_idx == 3 then out_tbl[p .. " Medium Punch"] = true
@@ -756,7 +768,7 @@ local function _apply_reversal_input(out_tbl, dummy, rev_idx)
   elseif rev_idx == 8 then out_tbl[p .. " Down"] = true; out_tbl[p .. " Weak Kick"] = true
   elseif rev_idx == 9 then out_tbl[p .. " Down"] = true; out_tbl[p .. " Medium Kick"] = true
   elseif rev_idx == 10 then out_tbl[p .. " Weak Punch"] = true; out_tbl[p .. " Weak Kick"] = true
-  elseif rev_idx == 11 then out_tbl[p .. " Up"] = true; _set_back(out_tbl, dummy)
+  elseif rev_idx == 11 then out_tbl[p .. " Up"] = true; _set_back(out_tbl, dummy, attacker)
   end
 end
 
@@ -775,7 +787,7 @@ function M.apply_sandbox_dummy(out_tbl, user_player)
   elseif M.settings.pose == 3 then
     out_tbl[dummy.prefix .. " Up"] = true
   elseif M.settings.pose == 4 then
-    _set_back(out_tbl, dummy)
+    _set_back(out_tbl, dummy, attacker)
   end
 
   -- 2. Track hit / wakeup / recovery for After-1st-Hit Blocking & Reversals
@@ -810,7 +822,7 @@ function M.apply_sandbox_dummy(out_tbl, user_player)
       end
     end
     if should_guard then
-      _set_back(out_tbl, dummy)
+      _set_back(out_tbl, dummy, attacker)
       if M.settings.blocking_style == 3 then
         out_tbl[dummy.prefix .. " Down"] = true
       elseif M.settings.blocking_style == 2 then
@@ -849,7 +861,7 @@ function M.apply_sandbox_dummy(out_tbl, user_player)
   -- 6. Wakeup / Block-Recovery Reversal
   if M.settings.reversal > 1 then
     local trigger = false
-    if dummy.has_just_woken_up or dummy.has_just_started_fast_wake_up then
+    if dummy.has_just_woke_up or dummy.has_just_started_fast_wake_up then
       trigger = true
     elseif (dummy.previous_recovery_time or 0) == 1 and (dummy.recovery_time or 0) == 0 then
       trigger = true
@@ -859,7 +871,7 @@ function M.apply_sandbox_dummy(out_tbl, user_player)
     end
     if ds.rev_frames > 0 then
       _clear_player_tbl(out_tbl, dummy.prefix)
-      _apply_reversal_input(out_tbl, dummy, M.settings.reversal)
+      _apply_reversal_input(out_tbl, dummy, M.settings.reversal, attacker)
       ds.rev_frames = ds.rev_frames - 1
     end
   else
@@ -870,12 +882,13 @@ end
 local function _apply_player_rules(p_obj)
   if not p_obj then return end
 
-  -- Life refill
+  -- Life refill (treat KO sentinel >200 / 0xFF as 0 so Auto-Refill never stalls after KO)
   if M.settings.life_mode == 2 then
     if p_obj.is_idle and (p_obj.idle_time or 0) > 20 then
       local life = memory.readbyte(p_obj.base + 0x9F)
-      if life < 160 then
-        life = math.min(life + 6, 160)
+      if life < 160 or life > 200 then
+        local base_life = (life > 200) and 0 or life
+        life = math.min(base_life + 6, 160)
         memory.writebyte(p_obj.base + 0x9F, life)
         p_obj.life = life
       end

@@ -379,6 +379,8 @@ def list_collated_notes(
                 "response_overlay_url": resp_ov_url,
                 "hp_delta_self": ann.get("hp_delta_self"),
                 "hp_delta_opp": ann.get("hp_delta_opp"),
+                "self_ko": ann.get("self_ko"),
+                "opp_ko": ann.get("opp_ko"),
                 "frame_count": ann.get("frame_count"),
                 "tags": list(ann.get("tags") or []),
                 "owner": str(ann.get("owner") or ""),

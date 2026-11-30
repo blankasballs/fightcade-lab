@@ -66,7 +66,29 @@ SCHEMA_DTYPES: dict[str, str] = {
     "p2_ko": "uint8",
     "p1_rounds_won": "uint8",
     "p2_rounds_won": "uint8",
+    "p1_recv_hits": "uint16",
+    "p2_recv_hits": "uint16",
+    "p1_conn_marker": "uint16",
+    "p2_conn_marker": "uint16",
+    "p1_being_thrown": "uint8",
+    "p2_being_thrown": "uint8",
 }
+
+
+OPTIONAL_RAM_V2_COLUMNS: frozenset[str] = frozenset(
+    {
+        "p1_ko",
+        "p2_ko",
+        "p1_rounds_won",
+        "p2_rounds_won",
+        "p1_recv_hits",
+        "p2_recv_hits",
+        "p1_conn_marker",
+        "p2_conn_marker",
+        "p1_being_thrown",
+        "p2_being_thrown",
+    }
+)
 
 
 def validate_dataframe(df: pd.DataFrame) -> list[str]:
@@ -104,12 +126,18 @@ def convert_csv_to_parquet(
         raw_df = raw_df.dropna()
         dropped_rows = before - len(raw_df)
 
-    # Backward compatibility: fill newly added optional RAM columns with 0 if reading an older CSV
+    # Backward compatibility: fill older core columns with 0 if missing,
+    # while preserving absence of optional RAM v2 outcome/hit columns on legacy CSVs
+    # so downstream heuristics can distinguish real RAM 0s from legacy missing columns.
+    target_dtypes: dict[str, str] = {}
     for col, dtype in SCHEMA_DTYPES.items():
-        if col not in raw_df.columns:
+        if col in raw_df.columns:
+            target_dtypes[col] = dtype
+        elif col not in OPTIONAL_RAM_V2_COLUMNS:
             raw_df[col] = 0
+            target_dtypes[col] = dtype
 
-    df = raw_df[list(SCHEMA_DTYPES.keys())].astype(SCHEMA_DTYPES)
+    df = raw_df[list(target_dtypes.keys())].astype(target_dtypes)
     warnings = validate_dataframe(df)
     if dropped_rows > 0:
         warnings.append(f"Dropped {dropped_rows} incomplete/NaN trailing row(s) from CSV.")

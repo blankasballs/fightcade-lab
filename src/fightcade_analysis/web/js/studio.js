@@ -720,8 +720,10 @@ function showStudioNextRoundOverlay() {
   }
 
   if (!mf.in_progress) {
-    const scorePart = (mf.self_score != null && mf.opp_score != null && (mf.self_score || mf.opp_score))
-      ? ` · ${mf.self_score}–${mf.opp_score}`
+    const selfW = mf.set_self_wins ?? mf.self_score;
+    const oppW = mf.set_opp_wins ?? mf.opp_score;
+    const scorePart = (selfW != null && oppW != null && (selfW || oppW))
+      ? ` · ${selfW}–${oppW}`
       : "";
     const summaryTxt = `${rounds.length} round${rounds.length === 1 ? "" : "s"}${scorePart}`;
     host.innerHTML = `
@@ -2595,7 +2597,10 @@ async function practiceSavedMoment(id, source, qid, startGf, endGf, anchorGf, pe
 }
 
 function _formatHpSwingPill(item) {
-  if (!item || (item.hp_delta_self == null && item.hp_delta_opp == null)) return "";
+  if (!item) return "";
+  const oppKo = Boolean(Number(item.opp_ko || 0) > 0);
+  const selfKo = Boolean(Number(item.self_ko || 0) > 0);
+  if (item.hp_delta_self == null && item.hp_delta_opp == null && !oppKo && !selfKo) return "";
   const dSelf = Number(item.hp_delta_self || 0);
   const dOpp = Number(item.hp_delta_opp || 0);
   const oppDmg = Math.max(0, -dOpp);
@@ -2603,7 +2608,23 @@ function _formatHpSwingPill(item) {
   const net = dSelf - dOpp;
   let txt = "";
   let cls = "hp-swing-neutral";
-  if (oppDmg > 0 && selfDmg === 0) {
+  if (oppKo && !selfKo) {
+    if (selfDmg === 0) {
+      txt = oppDmg > 0 ? `-${oppDmg} opp HP · KO` : "KO";
+    } else {
+      txt = oppDmg > 0 ? `-${oppDmg} opp HP · KO (You -${selfDmg})` : `KO (You -${selfDmg})`;
+    }
+    cls = "hp-swing-good";
+  } else if (oppKo && selfKo) {
+    txt = "Double KO";
+    cls = "hp-swing-neutral";
+  } else if (selfKo && !oppKo) {
+    txt = selfDmg > 0 ? `You -${selfDmg} HP · KO` : "You KO";
+    cls = "hp-swing-neutral";
+  } else if (dSelf > 0 && dOpp === 0) {
+    txt = `+${dSelf} HP healed`;
+    cls = "hp-swing-good";
+  } else if (oppDmg > 0 && selfDmg === 0) {
     txt = `-${oppDmg} opp HP`;
     cls = "hp-swing-good";
   } else if (oppDmg > 0 || selfDmg > 0) {

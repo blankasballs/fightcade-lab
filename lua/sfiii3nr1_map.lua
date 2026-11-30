@@ -67,6 +67,8 @@ M.OFF = {
   posture       = 0x20E, -- byte (0x00 stand, 0x20 crouch, 0x26 knockdown, etc.)
   standing_state= 0x297, -- byte
   valid_ptr     = 0x2A0, -- dword (0 when player object not initialized)
+  conn_marker   = 0x32E, -- word (0xFFF1 = parry)
+  recv_hits     = 0x33E, -- word (total_received_hit_count; increments on unblocked hits only)
   char_id       = 0x3C0, -- word
   being_thrown  = 0x3CF, -- byte
   busy_flag     = 0x3D1, -- word
@@ -129,6 +131,9 @@ function M.read_player(paddr, inputs, prefix)
     superfreeze     = memory.readbyte(paddr.superfreeze),
     proj_count      = 0,
     input_mask      = M.encode_input_mask(inputs, prefix),
+    recv_hits       = memory.readword(base + M.OFF.recv_hits),
+    conn_marker     = memory.readword(base + M.OFF.conn_marker),
+    being_thrown    = memory.readbyte(base + M.OFF.being_thrown),
   }
 end
 

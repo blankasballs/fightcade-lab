@@ -1147,6 +1147,12 @@ def _build_compact_cloud_manifest(
         }
         if ov_key:
             r_out["overlay_r2_key"] = ov_key
+        for opt_int_key in ("p1_rounds_won_start", "p2_rounds_won_start", "p1_sa", "p2_sa"):
+            if raw_r.get(opt_int_key) is not None:
+                try:
+                    r_out[opt_int_key] = int(raw_r[opt_int_key])
+                except (TypeError, ValueError):
+                    pass
         compact_rounds.append(r_out)
 
     eff_in_progress = bool(local_mf.get("in_progress", False)) if in_progress is None else bool(in_progress)

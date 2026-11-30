@@ -294,7 +294,7 @@ def group_rounds_into_matches(
     p1_set_wins = 0
     p2_set_wins = 0
 
-    def _finalize() -> None:
+    def _finalize(is_last_match: bool = False) -> None:
         nonlocal p1_set_wins, p2_set_wins
         if not cur_match_rounds:
             return
@@ -307,7 +307,16 @@ def group_rounds_into_matches(
         )
         rw_pair = SidePair(p1_rw, p2_rw)
 
-        winner: int = 1 if p1_rw > p2_rw else (2 if p2_rw > p1_rw else 0)
+        # Award a Match Win only when a player reached FT2 (>= 2 rounds won).
+        # An unfinished trailing match (e.g. 1-0 disconnect at end of replay) stays winner=0 / self_won=None.
+        if p1_rw >= 2 and p1_rw > p2_rw:
+            winner: int = 1
+        elif p2_rw >= 2 and p2_rw > p1_rw:
+            winner = 2
+        elif (not is_last_match) and p1_rw != p2_rw and max(p1_rw, p2_rw) >= 2:
+            winner = 1 if p1_rw > p2_rw else 2
+        else:
+            winner = 0
         if winner == 1:
             p1_set_wins += 1
         elif winner == 2:
@@ -346,6 +355,13 @@ def group_rounds_into_matches(
     prev: dict[str, Any] | None = None
     for raw in rounds:
         r = dict(raw)
+        has_ram_rw = (
+            r.get("p1_rounds_won_start") is not None
+            and r.get("p2_rounds_won_start") is not None
+        )
+        r_p1_rw = int(r["p1_rounds_won_start"]) if has_ram_rw else 0
+        r_p2_rw = int(r["p2_rounds_won_start"]) if has_ram_rw else 0
+
         start_new = False
         if prev is None:
             start_new = True
@@ -355,16 +371,33 @@ def group_rounds_into_matches(
                 int(r.get("p1_char", 0)) != int(prev.get("p1_char", 0))
                 or int(r.get("p2_char", 0)) != int(prev.get("p2_char", 0))
             )
-            if p1_rw >= 2 or p2_rw >= 2 or gap >= _MATCH_GAP_FRAMES or char_changed:
+            cur_p1_sa = int(r.get("p1_sa") or 0)
+            cur_p2_sa = int(r.get("p2_sa") or 0)
+            prev_p1_sa = int(prev.get("p1_sa") or 0)
+            prev_p2_sa = int(prev.get("p2_sa") or 0)
+            sa_changed = (
+                (cur_p1_sa > 0 and prev_p1_sa > 0 and cur_p1_sa != prev_p1_sa)
+                or (cur_p2_sa > 0 and prev_p2_sa > 0 and cur_p2_sa != prev_p2_sa)
+            )
+            ram_reset = has_ram_rw and (r_p1_rw == 0 and r_p2_rw == 0)
+            if ram_reset or sa_changed or p1_rw >= 2 or p2_rw >= 2 or gap >= _MATCH_GAP_FRAMES or char_changed:
                 start_new = True
 
         if start_new:
-            _finalize()
+            _finalize(is_last_match=False)
             match_id += 1
             match_round = 0
             p1_rw = 0
             p2_rw = 0
             cur_match_rounds = []
+
+        # Sync authoritative RAM round counters before adding this round's outcome
+        # (cleanly handles R1 Double KO where CPS-3 advances both players to (1, 1) on R2)
+        if has_ram_rw:
+            if r_p1_rw > p1_rw:
+                p1_rw = r_p1_rw
+            if r_p2_rw > p2_rw:
+                p2_rw = r_p2_rw
 
         match_round += 1
         r["match_id"] = match_id
@@ -380,7 +413,7 @@ def group_rounds_into_matches(
         annotated.append(r)
         prev = r
 
-    _finalize()
+    _finalize(is_last_match=True)
     return annotated, matches
 
 

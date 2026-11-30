@@ -490,6 +490,8 @@ def _enrich_playlist_items(
                     "parent_moment_id": (ann or {}).get("parent_moment_id") or it.get("parent_moment_id"),
                     "hp_delta_self": (ann or {}).get("hp_delta_self"),
                     "hp_delta_opp": (ann or {}).get("hp_delta_opp"),
+                    "self_ko": (ann or {}).get("self_ko"),
+                    "opp_ko": (ann or {}).get("opp_ko"),
                     "editable": edit_source is not None,
                     "edit_source": edit_source,
                     "cloud_moment_id": (ann or qi or {}).get("cloud_moment_id"),

@@ -154,6 +154,7 @@ local CSV_HEADER = table.concat({
   "p2_stun", "p2_stun_max", "p2_action", "p2_anim", "p2_posture",
   "p2_attacking", "p2_blocking", "p2_combo", "p2_freeze", "p2_superfreeze", "p2_proj_count", "p2_input_mask",
   "p1_ko", "p2_ko", "p1_rounds_won", "p2_rounds_won",
+  "p1_recv_hits", "p2_recv_hits", "p1_conn_marker", "p2_conn_marker", "p1_being_thrown", "p2_being_thrown",
 }, ",") .. "\n"
 
 local out_file = nil
@@ -579,7 +580,7 @@ local function on_frame_after()
     local p2 = snap.p2
     local emu_frame = emu.framecount()
     local line = string.format(
-      "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+      "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
       emu_frame, snap.game_frame, state.round_id, snap.in_match, snap.match_state, snap.timer, snap.screen_x,
       p1.char_id, p1.sa, p1.x, p1.y, p1.facing, p1.hp,
       p1.meter_gauge, p1.meter_max_gauge, p1.meter_stock, p1.meter_max_stock,
@@ -589,7 +590,8 @@ local function on_frame_after()
       p2.meter_gauge, p2.meter_max_gauge, p2.meter_stock, p2.meter_max_stock,
       p2.stun, p2.stun_max, p2.action_id, p2.anim_id, p2.posture,
       p2.attacking, p2.blocking, p2.combo, p2.freeze, p2.superfreeze, p2.proj_count, p2.input_mask,
-      p1.ko or 0, p2.ko or 0, p1.rounds_won or 0, p2.rounds_won or 0
+      p1.ko or 0, p2.ko or 0, p1.rounds_won or 0, p2.rounds_won or 0,
+      p1.recv_hits or 0, p2.recv_hits or 0, p1.conn_marker or 0, p2.conn_marker or 0, p1.being_thrown or 0, p2.being_thrown or 0
     )
     buffer[#buffer + 1] = line
     state.logged_frames = state.logged_frames + 1

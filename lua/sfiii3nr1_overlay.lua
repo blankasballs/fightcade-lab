@@ -131,7 +131,7 @@ function M.serialize_frame_tsv(gf, p1_mask, p2_mask)
   local p1_locked = r_byte(ADDR_P1_LOCKED)
   local p2_locked = r_byte(ADDR_P2_LOCKED)
   local mstate    = r_byte(ADDR_MATCH_STATE)
-  if not ((p1_locked == 0xFF or p2_locked == 0xFF) and mstate == 0x02) then
+  if not ((p1_locked == 0xFF or p2_locked == 0xFF) and (mstate == 0x02 or mstate == 0x03)) then
     return fmt("%d\t%d\t%d\t0\t0\t\n", gf or 0, p1_mask or 0, p2_mask or 0)
   end
 
